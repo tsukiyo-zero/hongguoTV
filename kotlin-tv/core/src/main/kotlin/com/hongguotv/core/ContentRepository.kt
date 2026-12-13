@@ -103,7 +103,6 @@ data class CatalogPage(
     val ranking: ComicRanking? = null,
     val discovery: DiscoveryInfo? = null,
     val trialHints: Map<String, TrialHint> = emptyMap(),
-    val fromSearchSuggestions: Boolean = false,
 )
 
 data class StreamInfo(val url: String, val key: ByteArray?, val quality: String)
@@ -204,6 +203,7 @@ constructor(
     }
     private val site = "https://hongguoduanju.com"
     private val suggestionWebId = UUID.randomUUID().toString()
+    private val searchTitleSeparators = Regex("[\\p{P}\\s\\p{Z}]+")
 
     private data class SearchCursor(
         val searchId: String,
@@ -586,7 +586,12 @@ constructor(
             }
             RequestScope.ensureActive()
             if (items.isEmpty()) throw problem
-            return CatalogPage(items.take(8), false, fromSearchSuggestions = true)
+            // 完整剧名优先，忽略标点和空格差异，其余结果保持服务端顺序。
+            val title = keyword.replace(searchTitleSeparators, "")
+            val (exact, related) = items.partition {
+                title.isNotEmpty() && it.title.replace(searchTitleSeparators, "").equals(title, ignoreCase = true)
+            }
+            return CatalogPage((exact + related).take(8), false)
         }
     }
 

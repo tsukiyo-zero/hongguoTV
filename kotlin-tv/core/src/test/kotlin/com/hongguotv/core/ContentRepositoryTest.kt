@@ -656,13 +656,27 @@ class ContentRepositoryTest {
             val result = repo.searchCatalog(keyword)
             assertEquals("7717214683136003134", result.items.single().id)
             assertEquals("大师兄，你该出手了第六季", result.items.single().title)
-            assertTrue(result.fromSearchSuggestions)
             assertFalse(result.hasMore)
             assertTrue(requests.all { it.url.queryParameter("query") == keyword })
             requests.clear()
             assertThrows(ContentHttpException::class.java) { repo.searchCatalog(keyword, 2) }
             assertEquals("/api/search/result", requests.single().url.encodedPath)
         }
+    }
+
+    @Test
+    fun catalogSearchRanksTheExactSeasonAheadOfRelatedSuggestions() {
+        val repo = repository { request ->
+            if (request.url.encodedPath == "/api/search/result") throw ContentHttpException(444)
+            """{"suggest_list":[
+                {"video_data":{"series_id":"6","series_title":"大师兄，你该出手了第六季"}},
+                {"video_data":{"series_id":"2","series_title":"大佬，你该出手了第二季"}},
+                {"video_data":{"series_id":"1","series_title":"大佬，你该出手了第一季"}}
+            ]}"""
+        }
+
+        val result = repo.searchCatalog("大佬, 你该出手了第一季")
+        assertEquals(listOf("1", "6", "2"), result.items.map { it.id })
     }
 
     @Test
