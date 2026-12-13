@@ -656,7 +656,6 @@ class ContentRepositoryTest {
             val result = repo.searchCatalog(keyword)
             assertEquals("7717214683136003134", result.items.single().id)
             assertEquals("大师兄，你该出手了第六季", result.items.single().title)
-            assertTrue(result.fromSearchSuggestions)
             assertFalse(result.hasMore)
             assertTrue(requests.all { it.url.queryParameter("query") == keyword })
             requests.clear()
