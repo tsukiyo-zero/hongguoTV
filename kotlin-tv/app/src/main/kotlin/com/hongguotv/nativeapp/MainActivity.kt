@@ -66,9 +66,21 @@ class MainActivity : Activity() {
 
     // 伴机兜底（bytevc2 锁定集）：会话与尝试标记随每次 playEpisode 重置。
     private var relayAttempted = false
-    private var relaySessionId: String? = null
+    // relayRequestId 标识本轮创建意图；老伴机 200 前没有真实 ID，不能提前登记为可删除会话。
+    private val relaySessionLock = Any()
+    @Volatile private var relayRequestId: String? = null
+    @Volatile private var relaySessionId: String? = null
+    @Volatile private var relaySessionHost: String? = null
+    private var relaySourceStartedRequest: String? = null
+    // 伴机源解码失败（3000..4999）的延迟重试标记：每轮伴机起播重置，限一次，防瞬态失败直接落面板。
+    private var relayDecodeRetried = false
+    private var reusableRelayWait: ReusableRelayWait? = null
+    // 本次 playEpisode 已消费的复用资格只交给随后的伴机兜底；直接播放成功后立即废弃并删除。
+    private var relayReuseForFailure: ReusableRelayWait? = null
     private var relaySlowCount = 0
     private var relaySlowHintShown = false
+    // 异步等待期间阻止通用“正在获取地址”文案覆盖排队位置；起播或失败后恢复原更新逻辑。
+    private var relayWaiting = false
     private var relaySpeedWatch: Runnable? = null
     private val relayStore by lazy { RelayStore(this) }
     private val relayHttp: okhttp3.OkHttpClient by lazy {
@@ -77,6 +89,23 @@ class MainActivity : Activity() {
             .readTimeout(5, TimeUnit.SECONDS)
             .callTimeout(8, TimeUnit.SECONDS)
             .build()
+    }
+    // 删除任务使用守护单线程；Activity 销毁只停止接收新任务，不打断最后的 DELETE。
+    private val relayStopWorker = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "relay-stop").apply { isDaemon = true }
+    }
+    private val relayStopQueue by lazy {
+        RelayStopQueue(
+            execute = { task ->
+                try {
+                    relayStopWorker.execute(task)
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    // 销毁后迟到的创建成功仍需删除：由守护线程执行同一队列任务，不能丢弃 pending。
+                    Thread(task, "relay-stop-late").apply { isDaemon = true }.start()
+                }
+            },
+            stop = { host, id -> RelayClient(relayHttp, host, relayStore.token).stop(id) },
+        )
     }
     private val preparedNext =
         PreparedSlot<RemoteVideo>({ android.os.SystemClock.elapsedRealtime() })
@@ -2897,7 +2926,9 @@ class MainActivity : Activity() {
                 !playError &&
                 queuedEpisode == selectedIndex &&
                 queuedNext != null &&
-                player?.hasNextMediaItem() == true
+                player?.hasNextMediaItem() == true &&
+                // 伴机切集必须走下面的 relayStopAsync；队列快捷返回不能绕过 DELETE。
+                relayRequestId == null && relaySessionId == null
         ) {
             requestedAutoplay = true
             pausedForLifecycle = false
@@ -2921,7 +2952,17 @@ class MainActivity : Activity() {
         saveProgress()
         library.flush()
         invalidatePage()
-        relayStopAsync() // 换集即结束上一会话；伴机兜底会另起新会话
+        // 只有超时后同集、同清晰度的重试可以跳过 DELETE；其余重建一律结束旧会话。
+        val requestedEpisodeForReuse = data.episodes[selectedIndex]
+        val reusable = selectReusableRelayWait(
+            reusableRelayWait,
+            requestedEpisodeForReuse,
+            library.maxQuality,
+        )
+        reusableRelayWait = null
+        relayReuseForFailure = reusable
+        if (reusable != null) adoptRelayReuse(reusable) else relayStopAsync()
+        relayStopQueue.retryPending()
         favoriteMonitor.stop()
         releaseCatalogViews()
         if (reuse) {
@@ -2941,7 +2982,10 @@ class MainActivity : Activity() {
             main.removeCallbacks(hideHud)
             main.removeCallbacks(seekRunnable)
             pendingSeek = null
-        } else releasePlayer(keepPrepared = pending != null)
+        } else releasePlayer(
+            keepPrepared = pending != null,
+            preservedRelayReuse = reusable,
+        )
         artwork.cancelPage(clearMemory = true)
         playbackHttp = claimedHttp
         video = prefetched
@@ -2968,6 +3012,8 @@ class MainActivity : Activity() {
         recoveryDisplayActive = keepRecoveryStatus
         relayAttempted = false
         relaySlowHintShown = false
+        relayWaiting = false
+        relaySourceStartedRequest = null
         stopRelaySpeedWatch()
         playbackReady = false
         episodeDuration = 0
@@ -3107,6 +3153,8 @@ class MainActivity : Activity() {
                 }
             },
             { opened ->
+                // 本轮若带着超时复用资格但直接播放成功，就不再需要该伴机会话，立即清理。
+                discardUnusedRelayReuse()
                 if (promotedPreparation === pending) promotedPreparation = null
                 if (pending != null) {
                     if (usedPending) playbackHttp = pending.http else closeTransport(pending.http)
@@ -3729,36 +3777,262 @@ class MainActivity : Activity() {
                 }
             }
 
-    /** 解析 bytevc2 档并让伴机起转码会话；失败抛 RelayException。 */
-    private fun relayOpen(episodeId: String): RelayPlayback {
+    /** 当前创建意图是否仍有效；sessionId 非空时还要求它属于同一轮伴机会话。 */
+    private fun isRelayRequestCurrent(requestId: String, sessionId: String? = null): Boolean =
+        synchronized(relaySessionLock) {
+            relayRequestId == requestId &&
+                (sessionId == null || relaySessionId == sessionId)
+        }
+
+    /** 新伴机在 POST 前绑定预生成 ID；若切集已使请求失效，则不再发出创建请求。 */
+    private fun bindNewRelayRequest(requestId: String, host: String): Boolean =
+        synchronized(relaySessionLock) {
+            if (relayRequestId != requestId) false
+            else {
+                relaySessionId = requestId
+                relaySessionHost = host
+                true
+            }
+        }
+
+    /**
+     * 2xx 创建成功后以服务端实际 ID 为准。老伴机可能返回不同 ID；若页面已离开，
+     * 立即把迟到会话交给停止队列，避免旧回调把它重新绑定到新播放器。
+     */
+    private fun registerCreatedRelaySession(
+        requestId: String,
+        actualSessionId: String,
+        host: String,
+    ): Boolean {
+        val current =
+            synchronized(relaySessionLock) {
+                if (relayRequestId == requestId) {
+                    relaySessionId = actualSessionId
+                    relaySessionHost = host
+                    true
+                } else {
+                    false
+                }
+            }
+        if (!current) enqueueRelayStop(host, actualSessionId)
+        return current
+    }
+
+    /**
+     * 解析伴机可转码档并起转码会话；失败抛 RelayException。
+     * 两级选档（core RelaySourcePicker）：bytevc2 最高档优先（现行 VVC 管道），否则
+     * streamLadder 最高档——接管「单档 1080P 竖屏 bytevc1」等硬解播不了的新供给形态。
+     * 伴机 /health caps 缺失（老伴机）视为仅 bytevc2，此时不发起会话以免必败。
+     * protocolVersion>=2 才使用预生成 ID、异步创建和状态轮询；老伴机保持同步 200 协议。
+     */
+    private fun relayOpen(
+        episodeId: String,
+        requestId: String,
+        reuse: ReusableRelayWait?,
+        ticket: Int,
+    ): RelayPlayback {
         val host = relayStore.host
         if (host.isBlank()) throw RelayException("伴机地址未配置，请在播放设置里填写")
         val client = RelayClient(relayHttp, host, relayStore.token)
         val health = client.health() ?: throw RelayException("伴机不可达（$host），请确认其电脑已启动伴机")
         if (!health.optBoolean("ffmpegOk", false))
             throw RelayException("伴机缺少 VVC 解码器，请在其电脑上安装 ffmpeg 7+")
-        health.optJSONObject("session")?.takeIf { it.optString("state") == "RUNNING" }
-            ?.let { throw RelayException("伴机正被其他播放占用") }
+        // 不再读取 /health 的全局 session：多会话下其他设备的状态与本端无关。
+        val newProtocol = health.optInt("protocolVersion", 0) >= 2
+        val caps =
+            health.optJSONArray("caps")?.let { json ->
+                (0 until json.length()).mapNotNull { json.optString(it).takeIf(String::isNotEmpty) }
+            }
         val pick =
-            repository.rawVideoModel(episodeId)
-                .filter { it.codec in setOf("bytevc2", "bvc2") }
-                .maxByOrNull { it.quality }
-                ?: throw RelayException("本集没有 bytevc2 档位，伴机无用武之地")
+            RelaySourcePicker.pick(
+                repository.rawVideoModel(episodeId),
+                runCatching { repository.streamLadder(episodeId).renditions }.getOrDefault(emptyList()),
+            ) ?: throw RelayException("伴机没有可转码的档位")
+        if (!RelaySourcePicker.capsAllow(caps, pick.codec))
+            throw RelayException("伴机版本过旧，请升级伴机后重试")
+        val label =
+            buildString {
+                append(if (pick.quality > 0) "${pick.quality}P源" else "自动源")
+                // 实际输出几何：与伴机转码共用 RelayGeometry，显示值与实际输出同源一致。
+                val sourceW = pick.width ?: 0
+                val sourceH = pick.height ?: 0
+                val output = RelayGeometry.outputSize(sourceW, sourceH)
+                when {
+                    output != null -> append(" · 输出 ${output.width}×${output.height}")
+                    sourceH > 0 && sourceW > 0 -> append(" · 输出 $sourceW×$sourceH")
+                }
+            }
+        if (reuse != null) {
+            if (!newProtocol)
+                throw RelayException("当前伴机不支持复用等待会话，请升级伴机后重试")
+            if (!isRelayRequestCurrent(requestId, reuse.sessionId))
+                throw java.io.InterruptedIOException("伴机会话请求已取消")
+            val hlsUrl = "http://$host/hls/${reuse.sessionId}/index.m3u8"
+            try {
+                return awaitRelayReady(
+                    client,
+                    requestId,
+                    reuse.sessionId,
+                    hlsUrl,
+                    label,
+                    ticket,
+                    reusedSession = true,
+                )
+            } catch (invalid: RelaySessionInvalidatedException) {
+                if (!isRelayRequestCurrent(requestId, reuse.sessionId))
+                    throw java.io.InterruptedIOException("伴机会话请求已取消")
+                // 旧会话已 FAILED/STOPPED/404/410：不删除、不再复用，继续用本轮新 ID 创建。
+                synchronized(relaySessionLock) {
+                    if (relayRequestId == requestId) {
+                        relaySessionId = null
+                        relaySessionHost = null
+                    }
+                }
+            }
+        }
+
         val keyB64 =
             pick.key?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) }
-        val (sessionId, hlsUrl) =
+        if (!isRelayRequestCurrent(requestId))
+            throw java.io.InterruptedIOException("伴机会话请求已取消")
+        if (newProtocol && !bindNewRelayRequest(requestId, host))
+            throw java.io.InterruptedIOException("伴机会话请求已取消")
+        RequestScope.ensureActive()
+        val created =
             client.createSession(
                 pick.url,
                 keyB64,
                 if (pick.quality > 0) "${pick.quality}P" else "自动",
-            ) ?: throw RelayException("伴机会话创建失败（可能正被占用）")
-        val label =
-            buildString {
-                append(if (pick.quality > 0) "${pick.quality}P" else "自动")
-                if ((pick.width ?: 0) > 0 && (pick.height ?: 0) > 0)
-                    append(" · ${pick.width}×${pick.height}")
+                pick.codec,
+                sessionId = if (newProtocol) requestId else null,
+                async = newProtocol,
+            )
+        // 老伴机 200 可能返回另一个实际 ID；只有成功响应才登记，409 中的占用 ID 绝不能删除。
+        if (created.code in 200..299) {
+            created.sessionId?.let { registerCreatedRelaySession(requestId, it, host) }
+        }
+        RequestScope.ensureActive()
+        if (created.code == 401) {
+            throw RelaySessionRejectedException(
+                created.error ?: "伴机令牌不匹配，请在播放设置核对令牌",
+            )
+        }
+        if (!newProtocol && created.code == 409) {
+            throw RelaySessionRejectedException("当前伴机仅支持单会话，请升级伴机")
+        }
+        if (created.code == 409) {
+            throw RelaySessionRejectedException(
+                "伴机会话创建冲突：${created.error ?: "会话 ID 已被占用"}",
+            )
+        }
+        if (created.code == 429) {
+            throw RelaySessionRejectedException("伴机等待队列已满，请稍后重试")
+        }
+        if (created.code == 404 || created.code == 410) {
+            throw RelaySessionRejectedException("伴机会话已失效，请重新重试")
+        }
+        if (created.code != 200 && created.code != 202) {
+            val detail = created.error?.takeIf(String::isNotBlank)?.let { "：$it" }.orEmpty()
+            throw RelayException("伴机会话创建失败（HTTP ${created.code}）$detail")
+        }
+        val sessionId = created.sessionId ?: throw RelayException("伴机会话响应缺少 sessionId")
+        val hlsUrl = created.hlsUrl ?: throw RelayException("伴机会话响应缺少 hlsUrl")
+        if (!isRelayRequestCurrent(requestId, sessionId))
+            throw java.io.InterruptedIOException("伴机会话请求已取消")
+        if (created.code == 200 && !newProtocol) return RelayPlayback(sessionId, hlsUrl, label)
+        return awaitRelayReady(
+            client,
+            requestId,
+            sessionId,
+            hlsUrl,
+            label,
+            ticket,
+            reusedSession = false,
+        )
+    }
+
+    /**
+     * 每秒查询本端会话：排队 120 秒，PREPARING/STARTING 共用 60 秒。
+     * 超时只抛专用异常并保留会话；网络错误连续 5 次后进入既有错误面板。
+     */
+    private fun awaitRelayReady(
+        client: RelayClient,
+        requestId: String,
+        sessionId: String,
+        hlsUrl: String,
+        qualityLabel: String,
+        ticket: Int,
+        reusedSession: Boolean,
+    ): RelayPlayback {
+        val policy = RelayWaitPolicy()
+        val waitStartedAt = android.os.SystemClock.elapsedRealtime()
+        var preparingSince: Long? = null
+        var consecutiveNetworkErrors = 0
+        while (true) {
+            RequestScope.ensureActive()
+            if (!isRelayRequestCurrent(requestId, sessionId))
+                throw java.io.InterruptedIOException("伴机会话请求已取消")
+            val result = client.sessionStatus(sessionId)
+            RequestScope.ensureActive()
+            if (!isRelayRequestCurrent(requestId, sessionId))
+                throw java.io.InterruptedIOException("伴机会话请求已取消")
+            val status = result.status
+            if (status == null) {
+                when (result.code) {
+                    401 -> throw RelaySessionRejectedException(
+                        result.error ?: "伴机令牌不匹配，请在播放设置核对令牌",
+                    )
+                    404, 410 -> throw RelaySessionInvalidatedException("伴机会话已失效，请重新重试")
+                    in 500..599, 0 -> {
+                        consecutiveNetworkErrors++
+                        if (consecutiveNetworkErrors >= 5)
+                            throw RelayException("伴机状态查询连续失败，请检查伴机网络后重试")
+                    }
+                    else -> throw RelayException("伴机会话状态查询失败（HTTP ${result.code}）")
+                }
+            } else {
+                consecutiveNetworkErrors = 0
+                if (reusedSession && shouldDiscardReusableWait(result.code, status)) {
+                    throw RelaySessionInvalidatedException("原等待会话已结束，将使用新会话重试")
+                }
+                if (status.phase == RelayPhase.FAILED) {
+                    throw RelayException("伴机转码失败：${status.failReason ?: "未知错误"}")
+                }
+                if (status.phase == RelayPhase.STOPPED) {
+                    throw RelayException("伴机会话已停止，请重新重试")
+                }
+                // ready 是起播的唯一依据；RUNNING 但没有分段时仍继续等待。
+                if (status.ready) return RelayPlayback(sessionId, hlsUrl, qualityLabel)
+                val now = android.os.SystemClock.elapsedRealtime()
+                when (status.phase) {
+                    RelayPhase.QUEUED -> {
+                        if (policy.expired("QUEUED", now - waitStartedAt))
+                            throw RelayWaitTimeoutException("伴机排队等待超时，可重试并继续使用已受理的会话")
+                    }
+                    RelayPhase.PREPARING, RelayPhase.STARTING -> {
+                        // 两个阶段之间切换不重新计时，合计准备窗口最多 60 秒。
+                        val started = preparingSince ?: now.also { preparingSince = it }
+                        if (policy.expired(status.phase.name, now - started))
+                            throw RelayWaitTimeoutException("伴机准备或启动超时，可重试并继续使用已有会话进度")
+                    }
+                    else -> Unit
+                }
+                val waitingText = relayWaitingText(status)
+                main.post {
+                    if (generation == ticket && isRelayRequestCurrent(requestId, sessionId)) {
+                        playbackText.text = waitingText
+                    }
+                }
             }
-        return RelayPlayback(sessionId, hlsUrl, label)
+            val delayMs =
+                if (status == null) minOf(5_000L, 1_000L * consecutiveNetworkErrors) else 1_000L
+            try {
+                Thread.sleep(delayMs.coerceAtLeast(200L))
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw java.io.InterruptedIOException("伴机会话等待已取消")
+            }
+        }
     }
 
     /** 把当前播放器切到伴机 HLS（复用既有进度/界面机制）；须在主线程调用。 */
@@ -3774,6 +4048,7 @@ class MainActivity : Activity() {
         playbackReady = false
         playError = false
         panel = false
+        relayWaiting = false
         quality = "伴机转码 $qualityLabel"
         progressBar.visibility = View.VISIBLE
         playbackText.text = "正在由伴机转码…"
@@ -3793,6 +4068,8 @@ class MainActivity : Activity() {
         p.setMediaSource(source)
         p.seekTo(position.coerceAtLeast(0))
         p.prepare()
+        // 倍速偏好对伴机源同样生效：此前切换伴机后会回落 1 倍速，需手动重按倍速。
+        p.setPlaybackSpeed(library.playbackSpeed)
         p.playWhenReady = foreground && requestedAutoplay && !pausedForLifecycle
     }
 
@@ -3803,14 +4080,38 @@ class MainActivity : Activity() {
             playerFailure(RelayException("伴机不可用"))
             return
         }
+        relayWaiting = true
         playbackText.text = "正在由伴机转码…"
         progressBar.visibility = View.VISIBLE
         val requestedId = data.episodes[episodeIndex]
         val ticket = generation
+        val requestId = newRelaySessionId()
+        // 只有本轮 playEpisode 从超时记录中取出的资格可复用；实际播放失败后的普通重建已清空它。
+        val reuse = relayReuseForFailure?.takeIf {
+            it.episodeId == requestedId && it.maxQuality == library.maxQuality
+        }
+        relayReuseForFailure = null
+        if (reuse != null) adoptRelayReuse(reuse) else relayStopAsync()
+        synchronized(relaySessionLock) {
+            relayRequestId = requestId
+            if (reuse == null) {
+                relaySessionId = null
+                relaySessionHost = null
+            }
+        }
         work(
-            { relayOpen(requestedId) },
+            { relayOpen(requestedId, requestId, reuse, ticket) },
             { result ->
-                relaySessionId = result.sessionId
+                if (generation != ticket || !isRelayRequestCurrent(requestId, result.sessionId)) return@work
+                // 同一请求的状态轮询只返回一次成功；额外回调不得重复 setMediaSource/prepare。
+                if (relaySourceStartedRequest == requestId) return@work
+                relaySourceStartedRequest = requestId
+                relayDecodeRetried = false
+                relayWaiting = false
+                // 成功以服务端返回的实际 ID 为准；老伴机 200 的 ID 可能与预生成意图不同。
+                registerCreatedRelaySession(requestId, result.sessionId, relayStore.host)
+                reusableRelayWait = null
+                relayReuseForFailure = null
                 // 正式路径监听器可能仍挂着（硬解失败路径），换上伴机专用监听避免双重处理。
                 playerListener?.let { player?.removeListener(it) }
                 playerListener = null
@@ -3820,6 +4121,7 @@ class MainActivity : Activity() {
                         private fun active() =
                             player === p &&
                                 generation == ticket &&
+                                relaySessionId == result.sessionId &&
                                 p.currentMediaItem?.mediaId == requestedId
 
                         override fun onRenderedFirstFrame() {
@@ -3851,7 +4153,33 @@ class MainActivity : Activity() {
                         }
 
                         override fun onPlayerError(error: PlaybackException) {
-                            if (active()) playerFailure(error)
+                            if (!active()) return
+                            // 伴机流解码失败（3000..4999）：连播切集瞬间 MTK 旧解码器实例尚未归还
+                            // 硬件资源，新解码器初始化报 GRM「No Enough Resource」的瞬态竞争
+                            // （2026-12-09 实机复现，720×1280 格式初始化全部成功，非码流问题）。
+                            // 延迟后对同一伴机源重试一次——会话仍在转码，HLS 复用零成本；重试成功
+                            // 不落 learnFailure，避免瞬态失败被持久化成能力黑名单。仍失败交回
+                            // playerFailure 走既有面板（relayAttempted 已置位，不会循环重试伴机）。
+                            if (error.errorCode in 3000..4999 && !relayDecodeRetried) {
+                                relayDecodeRetried = true
+                                android.util.Log.w(
+                                    "HongguoTV",
+                                    "Relay decode error (${error.errorCode}); retrying same relay source in 2s",
+                                )
+                                playbackText.text = "伴机解码等待资源释放，即将重试…"
+                                progressBar.visibility = View.VISIBLE
+                                p.stop()
+                                playbackText.postDelayed(
+                                    {
+                                        if (generation != ticket || relaySessionId != result.sessionId || player !== p)
+                                            return@postDelayed
+                                        startRelaySource(p, result.hlsUrl, requestedId, position, result.qualityLabel)
+                                    },
+                                    2_000,
+                                )
+                                return
+                            }
+                            playerFailure(error)
                         }
                     }
                 playerListener = relayListener
@@ -3864,51 +4192,129 @@ class MainActivity : Activity() {
                 )
             },
             { problem ->
+                if (generation != ticket || !isRelayRequestCurrent(requestId)) return@work
+                relayWaiting = false
+                if (problem is RelayWaitTimeoutException) {
+                    // 超时不是播放失败：保留 ID，不发 DELETE；同集同档位的手动/自动重试可继续等待。
+                    val sessionId = relaySessionId
+                    if (!sessionId.isNullOrBlank()) {
+                        reusableRelayWait = ReusableRelayWait(requestedId, library.maxQuality, sessionId)
+                    }
+                } else {
+                    reusableRelayWait = null
+                    relayReuseForFailure = null
+                    if (problem is RelaySessionRejectedException ||
+                        problem is RelaySessionInvalidatedException
+                    ) {
+                        // 409 可能是其他内容/占用会话，404/410 也已不可停止；只清除本端意图。
+                        clearRelayRequest()
+                    } else {
+                        // 其他创建/状态失败按生命周期清理当前 ID，停止失败由队列保留重试。
+                        relayStopAsync()
+                    }
+                }
                 // 伴机失败：回落既有错误面板（relayAttempted 已置位，不会循环重试伴机）。
                 playerFailure(problem)
             },
         )
     }
 
-    /** 结束伴机会话（尽力而为，网络失败静默——伴机侧有空闲超时兜底）。 */
-    private fun relayStopAsync() {
-        val sessionId = relaySessionId ?: return
-        relaySessionId = null
-        val host = relayStore.host
-        if (host.isBlank()) return
-        Thread {
-            runCatching { RelayClient(relayHttp, host, relayStore.token).stop(sessionId) }
-        }.apply { isDaemon = true }.start()
+    /** 主线程登记复用 ID；后台轮询和播放器回调据此校验同一轮意图。 */
+    private fun adoptRelayReuse(reuse: ReusableRelayWait) {
+        synchronized(relaySessionLock) {
+            // 使上一轮创建/轮询立即失效；真正发起兜底时再设置本轮 requestId。
+            relayRequestId = null
+            relaySessionId = reuse.sessionId
+            relaySessionHost = relayStore.host
+        }
     }
 
-    /** 轻量性能监控：转码速度持续 <1x 实时提示一次（伴机 /health 的 speed 字段）。 */
+    /** 直接播放成功后放弃复用资格；当前 ID 必须删除，不能把后台转码任务留到空闲回收。 */
+    private fun discardUnusedRelayReuse() {
+        val unused = relayReuseForFailure ?: return
+        relayReuseForFailure = null
+        reusableRelayWait = null
+        relayStopAsync()
+    }
+
+    /** 将指定 endpoint+id 放入可靠删除队列；失败记录由队列保留并可在下次播放时重试。 */
+    private fun enqueueRelayStop(host: String, sessionId: String) {
+        if (host.isBlank() || sessionId.isBlank()) return
+        relayStopQueue.enqueue(host, sessionId)
+    }
+
+    /** 仅摘除本端请求和会话引用，不发送 DELETE；用于服务端明确拒绝或已失效的 ID。 */
+    private fun clearRelayRequest() {
+        synchronized(relaySessionLock) {
+            relayRequestId = null
+            relaySessionId = null
+            relaySessionHost = null
+        }
+    }
+
+    /** 结束当前伴机会话：先在锁内摘除意图和 ID，再异步删除，避免误删下一轮新会话。 */
+    private fun relayStopAsync() {
+        val (sessionId, host) =
+            synchronized(relaySessionLock) {
+                val current = relaySessionId to relaySessionHost
+                relayRequestId = null
+                relaySessionId = null
+                relaySessionHost = null
+                current
+            }
+        // 老伴机 200 前没有实际会话 ID，不能把本地随机 requestId 当成服务端 ID 发 DELETE。
+        val id = sessionId ?: return
+        val stopHost = host ?: relayStore.host
+        enqueueRelayStop(stopHost, id)
+    }
+
+    /** 轻量性能监控：每 10 秒只查询当前会话速度，连续两次低于当前倍速才提示一次。 */
     private fun startRelaySpeedWatch(ticket: Int) {
         stopRelaySpeedWatch()
         val poll =
             object : Runnable {
                 override fun run() {
-                    if (generation != ticket || relaySessionId == null) return
-                    val host = relayStore.host
+                    val sessionId = relaySessionId ?: return
+                    if (generation != ticket) return
+                    val host = relaySessionHost ?: relayStore.host
                     Thread {
-                            val speed =
+                            val status =
                                 runCatching {
                                         RelayClient(relayHttp, host, relayStore.token)
-                                            .health()
-                                            ?.optJSONObject("session")
-                                            ?.optDouble("speed")
-                                            ?: Double.NaN
+                                            .sessionStatus(sessionId)
+                                            .status
+                                            ?.takeIf {
+                                                it.phase == RelayPhase.RUNNING ||
+                                                    it.phase == RelayPhase.COMPLETED
+                                            }
                                     }
-                                    .getOrDefault(Double.NaN)
+                                    .getOrNull()
                             main.post {
-                                if (generation != ticket || relaySessionId == null) return@post
-                                if (!speed.isNaN() && speed < 1.0) {
+                                if (generation != ticket || relaySessionId != sessionId) return@post
+                                // 计数包含本次采样：第一次低速由 0→1，第二次由 1→2 时提示。
+                                val low = status?.let {
+                                    relaySpeedWarning(
+                                        it.speed.toFloat(),
+                                        library.playbackSpeed,
+                                        relaySlowCount + 1,
+                                    )
+                                } == true
+                                if (low) {
                                     relaySlowCount++
                                     if (relaySlowCount >= 2 && !relaySlowHintShown) {
                                         relaySlowHintShown = true
-                                        playbackText.text =
-                                            "伴机性能不足（转码 ${"%.1f".format(speed)}x 实时），建议降低清晰度或稍后重试"
+                                        playbackText.text = "转码速度低于当前倍速，可能频繁缓冲"
+                                        // HUD 可能已自动隐藏或被下一秒状态刷新，Toast 确保警告实际可见。
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            "转码速度低于当前倍速，可能频繁缓冲",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
                                     }
-                                } else relaySlowCount = 0
+                                } else {
+                                    // 网络失败或状态不可用也打断“连续低速”计数。
+                                    relaySlowCount = 0
+                                }
                                 main.postDelayed(this, 10_000)
                             }
                         }.apply { isDaemon = true }.start()
@@ -4132,6 +4538,12 @@ class MainActivity : Activity() {
             attemptRelayPlayback(retryPosition, retryAutoplay)
             return
         }
+        // 本轮不会进入伴机兜底：直接播放已经失败，超时复用资格必须作废并正常删除。
+        if (relayReuseForFailure != null) {
+            relayReuseForFailure = null
+            reusableRelayWait = null
+            relayStopAsync()
+        }
         playError = true
         player?.pause()
         progressBar.visibility = View.GONE
@@ -4273,6 +4685,8 @@ class MainActivity : Activity() {
         transportPlay?.text = if (player?.playWhenReady == true) "暂停" else "播放"
         sleepButton?.text = "定时 ${sleepTimer.label()}"
         if (screen != "player" || playError) return
+        // 伴机状态文案由轮询线程投递；不能让每秒 tick 的通用准备文案把它覆盖。
+        if (relayWaiting) return
         if (waitingForFirstFrame && !sleepStopped) {
             playbackText.text = if (!requestedAutoplay && playbackReady)
                 (if (recoveryDisplayActive) "$lastPlaybackFailure\n" else "") + "已准备好 · 保持暂停，按播放开始"
@@ -4773,12 +5187,24 @@ class MainActivity : Activity() {
         } })
     }
 
-    private fun releasePlayer(keepPrepared: Boolean = false) {
+    private fun releasePlayer(
+        keepPrepared: Boolean = false,
+        preservedRelayReuse: ReusableRelayWait? = null,
+    ) {
         cancelNextSeason()
         social.reset()
         cancelRecovery()
         cancelPrefetchState(keepPrepared)
-        relayStopAsync()
+        if (preservedRelayReuse != null) {
+            // playEpisode 重建播放器但仍要复用等待会话；不能在这里重复停止刚保留的 ID。
+            reusableRelayWait = null
+            relayReuseForFailure = preservedRelayReuse
+        } else {
+            // 退出、切后台、主动释放或改解码方式后，不允许下一次播放继承旧复用资格。
+            reusableRelayWait = null
+            relayReuseForFailure = null
+            relayStopAsync()
+        }
         mediaSession.deactivate()
         tvTools.close()
         val wasForeground = foreground
@@ -5068,6 +5494,8 @@ class MainActivity : Activity() {
         saveProgress()
         cloudAccount.destroy()
         releasePlayer()
+        // 退出前再尝试所有历史待删项；任务已交给守护线程，不在主线程等待网络结果。
+        relayStopQueue.retryPending()
         library.close()
         artwork.close()
         releaseCatalogViews()
@@ -5077,6 +5505,8 @@ class MainActivity : Activity() {
         rankWorker.shutdownNow()
         prefetchWorker.shutdownNow()
         networkCleanup.shutdown()
+        // 只关闭队列入口，不 shutdownNow，也不 awaitTermination，让最后的伴机 DELETE 尽量完成。
+        relayStopWorker.shutdown()
         Thread(
                 {
                     repository.http.dispatcher.cancelAll()

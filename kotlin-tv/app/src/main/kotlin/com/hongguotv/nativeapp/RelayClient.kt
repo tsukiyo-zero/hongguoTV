@@ -15,6 +15,13 @@ internal class RelayException(message: String) : java.io.IOException(message)
 /** 一次伴机转码会话的接入信息：sessionId/hlsUrl + 用户可见的分辨率标签。 */
 internal data class RelayPlayback(val sessionId: String, val hlsUrl: String, val qualityLabel: String)
 
+/** 单会话状态查询结果；404/410/429 等 HTTP 错误码原样保留，网络失败为 0。 */
+internal data class RelayStatusResult(
+    val code: Int,
+    val status: RelaySessionStatus? = null,
+    val error: String? = null,
+)
+
 /** 伴机设置持久化（独立 SharedPreferences，不与观看偏好混存）。 */
 internal class RelayStore(context: Context) {
     private val prefs = context.getSharedPreferences("relay", Context.MODE_PRIVATE)
@@ -33,9 +40,10 @@ internal class RelayStore(context: Context) {
 }
 
 /**
- * 果映伴机客户端：健康检查、会话创建/seek/停止。短超时，任何网络异常转 null/false 由调用方
- * 降级回现有兜底 UX；伴机端协议见 relay/ 模块（零登录态，TV 传 stream info）。
- * 令牌非空时自动附加 X-Relay-Token 头；伴机 401 以 RelayException 透出（文案可读）。
+ * 果映伴机客户端：健康检查、会话创建/状态查询/seek/停止。健康检查网络异常返回 null，
+ * 创建和状态查询以 code=0 表示网络失败，seek/stop 返回 false，由调用方决定降级或等待。
+ * 伴机端协议见 relay/ 模块（零登录态，TV 传 stream info）。
+ * 令牌非空时自动附加 X-Relay-Token 头；401 的状态码和服务端文案由创建/状态结果保留。
  */
 internal class RelayClient(
     private val http: OkHttpClient,
@@ -82,8 +90,7 @@ internal class RelayClient(
                     )
                     return null
                 }
-                val text = response.body?.string() ?: return null
-                if (text.isBlank()) null else JSONObject(text)
+                responseJson(response.body?.string())
             }
         } catch (problem: Exception) {
             // 伴机探测失败原因必须可诊断：超时/拒绝/网段问题在日志里一眼可分。
@@ -91,60 +98,120 @@ internal class RelayClient(
             null
         }
 
+    /** 空白或非 JSON 响应统一按无正文处理，避免错误页导致轮询线程异常。 */
+    private fun responseJson(text: String?): JSONObject? =
+        text?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+    /** 可选字符串缺失、NULL 或空白时返回 null，避免把 "null" 当成真实错误文案。 */
+    private fun JSONObject.optNonBlankString(name: String): String? =
+        if (has(name) && !isNull(name)) optString(name).takeIf(String::isNotBlank) else null
+
+    /** 状态字段使用 optDouble 兼容数字字符串；缺失速度保持 NaN，由性能监测忽略。 */
+    private fun JSONObject.toRelaySessionStatus(): RelaySessionStatus =
+        RelaySessionStatus(
+            phase = RelayPhase.parse(optNonBlankString("state")),
+            ready = optBoolean("ready", false),
+            queuePosition = optDouble("queuePosition", 0.0).toInt(),
+            preparedBytes = optDouble("preparedBytes", 0.0).toLong(),
+            totalBytes = optDouble("totalBytes", 0.0).toLong(),
+            speed = optDouble("speed", Double.NaN),
+            failReason = optNonBlankString("failReason"),
+        )
+
     /** GET /health：null = 不可达。 */
     fun health(): JSONObject? = send("/health")
 
     /**
-     * POST /session：创建转码会话，返回 sessionId to hlsUrl。
-     * 伴机被占用（409）/参数拒绝/网络失败一律 null。会话创建含伴机侧取流与采样表扫描，
-     * 超时放宽到 20s（正常秒级）。
+     * POST /session：创建同步或异步转码会话。
+     * 200 为老伴机同步就绪，202 为新伴机已受理；409/410/429 等错误码和 error 原文保留给
+     * 调用方区分。任何冲突都不自动 DELETE 其他会话。会话创建含伴机侧取流（文件模式含整集
+     * 下载）与采样表扫描，同步创建超时放宽到 20s（正常秒级）。
      */
-    fun createSession(videoUrl: String, keyB64: String?, quality: String): Pair<String, String>? {
-        val payload = JSONObject().put("url", videoUrl).put("quality", quality)
+    fun createSession(
+        videoUrl: String,
+        keyB64: String?,
+        quality: String,
+        codec: String,
+        sessionId: String? = null,
+        async: Boolean = false,
+    ): RelayCreateResult {
+        val payload = JSONObject().put("url", videoUrl).put("quality", quality).put("codec", codec)
         if (keyB64 != null) payload.put("keyB64", keyB64)
+        // 老伴机不识别新字段时保持原请求形态；显式 async=false 也不发送该字段。
+        if (!sessionId.isNullOrBlank()) payload.put("sessionId", sessionId)
+        if (async) payload.put("async", true)
         val longCall = http.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
 
-        fun post(): Pair<Int, JSONObject?> =
-            try {
-                longCall.newCall(request("/session", body = payload)).execute().use { response ->
-                    val text = response.body?.string()
-                    val parsed =
-                        text?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
-                    response.code to parsed
+        return try {
+            longCall.newCall(request("/session", body = payload)).execute().use { response ->
+                val body = responseJson(response.body?.string())
+                val code = response.code
+                if (code !in 200..299) {
+                    android.util.Log.w("HongguoTV", "relay POST /session → HTTP $code")
+                    return RelayCreateResult(
+                        code = code,
+                        sessionId = body?.optNonBlankString("sessionId"),
+                        phase = RelayPhase.parse(body?.optString("state")),
+                        error = body?.optNonBlankString("error"),
+                    )
                 }
-            } catch (problem: Exception) {
-                android.util.Log.w(
-                    "HongguoTV",
-                    "relay POST /session → ${problem.javaClass.simpleName}: ${problem.message?.take(120)}",
-                )
-                0 to null
+                if (body == null) {
+                    android.util.Log.w("HongguoTV", "relay POST /session → HTTP $code 缺少 JSON")
+                    return RelayCreateResult(code = code, error = "伴机返回了无法识别的创建响应")
+                }
+                val createdId = body.optNonBlankString("sessionId")
+                val hlsUrl = body.optNonBlankString("hlsUrl")
+                if (createdId == null || hlsUrl == null) {
+                    RelayCreateResult(
+                        code = code,
+                        sessionId = createdId,
+                        phase = RelayPhase.parse(body.optString("state")),
+                        error = "伴机会话响应缺少 sessionId 或 hlsUrl",
+                    )
+                } else {
+                    RelayCreateResult(
+                        code = code,
+                        sessionId = createdId,
+                        hlsUrl = hlsUrl,
+                        phase = RelayPhase.parse(body.optString("state")),
+                    )
+                }
             }
-
-        fun materialize(code: Int, body: JSONObject?): Pair<String, String>? {
-            if (code == 401) throw RelayException("伴机令牌不匹配，请在播放设置核对令牌")
-            if (code != 200 || body == null) {
-                android.util.Log.w("HongguoTV", "relay POST /session → HTTP $code")
-                return null
-            }
-            val sessionId = body.optString("sessionId")
-            val hlsUrl = body.optString("hlsUrl")
-            return if (sessionId.isNotBlank() && hlsUrl.isNotBlank()) sessionId to hlsUrl else null
+        } catch (problem: Exception) {
+            // 网络异常与协议错误分开：code=0 供 Task6 做有限退避，不丢失异常诊断日志。
+            android.util.Log.w(
+                "HongguoTV",
+                "relay POST /session → ${problem.javaClass.simpleName}: ${problem.message?.take(120)}",
+            )
+            RelayCreateResult(code = 0)
         }
-
-        var (code, body) = post()
-        if (code == 409) {
-            // 快速重进场景：旧会话的异步 DELETE 可能尚未生效，主动停掉占用会话后重试一次。
-            val busyId = body?.optString("sessionId").orEmpty()
-            if (busyId.isNotBlank()) {
-                android.util.Log.w("HongguoTV", "relay session busy ($busyId), stopping and retrying")
-                stop(busyId)
-                val retry = post()
-                code = retry.first
-                body = retry.second
-            }
-        }
-        return materialize(code, body)
     }
+
+    /** GET /session/{id}：解析当前会话阶段与进度；未知状态由 RelayPhase 归为 UNKNOWN。 */
+    fun sessionStatus(sessionId: String): RelayStatusResult =
+        try {
+            http.newCall(request("/session/$sessionId")).execute().use { response ->
+                val code = response.code
+                val body = responseJson(response.body?.string())
+                if (code != 200 || body == null) {
+                    if (code != 404 && code != 410) {
+                        android.util.Log.w("HongguoTV", "relay GET /session/$sessionId → HTTP $code")
+                    }
+                    RelayStatusResult(
+                        code = code,
+                        error = body?.optNonBlankString("error"),
+                    )
+                } else {
+                    RelayStatusResult(code = code, status = body.toRelaySessionStatus())
+                }
+            }
+        } catch (problem: Exception) {
+            android.util.Log.w(
+                "HongguoTV",
+                "relay GET /session/$sessionId → ${problem.javaClass.simpleName}: ${problem.message?.take(120)}",
+            )
+            RelayStatusResult(code = 0)
+        }
 
     fun seek(sessionId: String, offsetSec: Double): Boolean =
         runCatching {

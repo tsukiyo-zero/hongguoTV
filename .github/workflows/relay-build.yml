@@ -36,7 +36,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          # macos-14 已被 GitHub 托管 runner 退役（注解「configuration not supported」），
+          # 升到 macos-15：同为 arm64，JDK/ffmpeg 捆绑/jpackage 全链不变。
+          - os: macos-15
             name: macOS-arm64
           - os: windows-latest
             name: Windows-x64
@@ -108,6 +110,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: 检出代码（读取变更记录）
+        uses: actions/checkout@v4
+
       - name: 下载两平台制品
         uses: actions/download-artifact@v4
         with:
@@ -126,6 +131,9 @@ jobs:
           # 版本号从制品文件名解析（GuoyingRelay-<版本>.dmg），保证 Release 说明与附件一致
           VERSION=$(basename "$(ls dist/GuoyingRelay-*.dmg)" .dmg | sed 's/^GuoyingRelay-//')
           DATE=$(TZ=Asia/Shanghai date +%F)
+          # 变更记录以 relay/CHANGELOG.md 为单一事实源，发布时全文渲染进 Release 说明；
+          # 文件缺失直接失败，保证每版必有记录（固定页只留当前制品，历史靠这里延续）
+          CHANGELOG=$(cat relay/CHANGELOG.md)
           NOTES="## 果映伴机（GuoyingRelay）${VERSION}
 
           发布日期：${DATE}。固定 Release：每次迭代自动覆盖更新，附件文件名含版本号。
@@ -135,7 +143,11 @@ jobs:
           | GuoyingRelay-${VERSION}.dmg | macOS（Apple Silicon） |
           | GuoyingRelay-${VERSION}.msi | Windows（x64） |
 
-          下载安装与使用说明见 [relay/README.md](https://github.com/WingkySky/hongguoTV/blob/main/relay/README.md)。"
+          下载安装与使用说明见 [relay/README.md](https://github.com/WingkySky/hongguoTV/blob/main/relay/README.md)。
+
+          ## 变更记录
+
+          ${CHANGELOG}"
           # 只清理 relay-stable 内 GuoyingRelay-* 前缀旧附件，不触碰其它 Release；
           # jq select 过滤保证无旧附件时输出为空且退出码为 0（合法空状态，不让 pipefail 误判失败）
           if gh release view relay-stable >/dev/null 2>&1; then

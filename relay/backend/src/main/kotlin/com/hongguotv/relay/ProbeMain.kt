@@ -13,7 +13,7 @@ fun main(args: Array<String>) {
     // --json <集id>：仅打印最高 bytevc2 档的取流信息（url/keyB64/quality），供联调 /session 用。
     if (args.firstOrNull() == "--json") {
         val episode = args.getOrNull(1) ?: error("用法：ProbeMain --json <集id>")
-        val repo = ContentRepository()
+        val repo = ContentRepository(http = directContentHttp())
         val pick =
             repo.rawVideoModel(episode).filter { it.codec in setOf("bytevc2", "bvc2") }
                 .maxByOrNull { it.quality } ?: error("该集没有 bytevc2 档位")
@@ -31,7 +31,7 @@ fun main(args: Array<String>) {
     val episode = args.firstOrNull() ?: error("用法：ProbeMain <集id> [输出文件] [档位]")
     val output = args.getOrNull(1) ?: "/tmp/relay-smoke/probe-es.annexb.vvc"
     val wantQuality = args.getOrNull(2)?.removeSuffix("P")?.toIntOrNull()
-    val repo = ContentRepository()
+    val repo = ContentRepository(http = directContentHttp())
     println("解析播放模型 $episode …")
     val renditions =
         repo.rawVideoModel(episode).filter { it.codec in setOf("bytevc2", "bvc2") }.sortedByDescending { it.quality }

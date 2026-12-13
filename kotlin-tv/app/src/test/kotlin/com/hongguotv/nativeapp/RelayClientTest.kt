@@ -54,8 +54,12 @@ class RelayClientTest {
             playbackFailureSummary(RelayException("伴机不可达（1.2.3.4:46521）")),
         )
         assertEquals(
-            "本集没有 bytevc2 档位，伴机无用武之地",
-            playbackFailureSummary(RelayException("本集没有 bytevc2 档位，伴机无用武之地")),
+            "伴机没有可转码的档位",
+            playbackFailureSummary(RelayException("伴机没有可转码的档位")),
+        )
+        assertEquals(
+            "伴机版本过旧，请升级伴机后重试",
+            playbackFailureSummary(RelayException("伴机版本过旧，请升级伴机后重试")),
         )
     }
 
@@ -72,22 +76,26 @@ class RelayClientTest {
     }
 
     @Test
-    fun `不可达与非 2xx 一律降级为 null`() {
-        server.enqueue(MockResponse().setResponseCode(409))
+    fun `不可达与非 2xx 返回结构化失败`() {
         server.enqueue(MockResponse().setResponseCode(500))
         server.enqueue(MockResponse().setResponseCode(500))
         val client = client()
         assertNull(client.health())
-        assertNull(client.createSession("https://cdn/x", null, "720P"))
+        val failed = client.createSession("https://cdn/x", null, "720P", "bytevc2")
+        assertEquals(500, failed.code)
+        assertNull(failed.sessionId)
         assertFalse(client.stop("abc"))
-        // 已关端口：伴机不可达
+        // 已关端口：健康检查为 null，创建和状态查询以 code=0 表示网络失败。
         val port = server.port
         server.shutdown()
-        assertNull(RelayClient(OkHttpClient(), "127.0.0.1:$port").health())
+        val unreachable = RelayClient(OkHttpClient(), "127.0.0.1:$port")
+        assertNull(unreachable.health())
+        assertEquals(0, unreachable.createSession("https://cdn/x", null, "720P", "bytevc2").code)
+        assertEquals(0, unreachable.sessionStatus("missing1").code)
     }
 
     @Test
-    fun `createSession 返回会话与播放地址`() {
+    fun `旧 200 同步创建响应仍返回会话与播放地址`() {
         server.enqueue(
             MockResponse().setBody(
                 JSONObject()
@@ -96,38 +104,143 @@ class RelayClientTest {
                     .toString(),
             ),
         )
-        val session = client().createSession("https://cdn/x", "a2V5", "720P")!!
-        assertEquals("abc123", session.first)
-        assertEquals("http://192.168.1.100:46521/hls/abc123/index.m3u8", session.second)
+        val created = client().createSession("https://cdn/x", "a2V5", "720P", "bytevc1")
+        assertEquals(200, created.code)
+        assertEquals("abc123", created.sessionId)
+        assertEquals("http://192.168.1.100:46521/hls/abc123/index.m3u8", created.hlsUrl)
         val recorded = server.takeRequest()
         val body = JSONObject(recorded.body.readUtf8())
         assertEquals("https://cdn/x", body.optString("url"))
         assertEquals("a2V5", body.optString("keyB64"))
         assertEquals("720P", body.optString("quality"))
+        assertEquals("bytevc1", body.optString("codec"))
+        assertFalse("未预生成 ID 时不应发送 sessionId", body.has("sessionId"))
+        assertFalse("同步创建不应显式发送 async", body.has("async"))
         assertEquals("/session", recorded.path)
     }
 
     @Test
-    fun `409 占用时自动结束占用会话并重试一次`() {
+    fun `409 只返回冲突且不删除占用会话`() {
         server.enqueue(
             MockResponse()
                 .setResponseCode(409)
                 .setBody(JSONObject().put("error", "伴机正被其他播放占用").put("sessionId", "old1").toString()),
         )
-        server.enqueue(MockResponse().setResponseCode(200)) // 旧会话 DELETE 的应答
+        val result = client().createSession("https://cdn/x", null, "720P", "bytevc2", "new1", true)
+        assertEquals(409, result.code)
+        assertEquals("old1", result.sessionId)
+        assertEquals("伴机正被其他播放占用", result.error)
+        assertEquals(1, server.requestCount)
+        val recorded = server.takeRequest()
+        assertEquals("POST", recorded.method)
+        assertEquals("/session", recorded.path)
+        val body = JSONObject(recorded.body.readUtf8())
+        assertEquals("new1", body.optString("sessionId"))
+        assertTrue(body.optBoolean("async"))
+    }
+
+    @Test
+    fun `202 解析异步创建结果和阶段`() {
         server.enqueue(
-            MockResponse().setBody(
+            MockResponse().setResponseCode(202).setBody(
                 JSONObject()
-                    .put("sessionId", "new1")
-                    .put("hlsUrl", "http://192.168.1.100:46521/hls/new1/index.m3u8")
+                    .put("sessionId", "tv000001")
+                    .put("hlsUrl", "http://x/hls/tv000001/index.m3u8")
+                    .put("state", "QUEUED")
+                    .put("queuePosition", 2)
                     .toString(),
             ),
         )
-        val session = client().createSession("https://cdn/x", null, "720P")!!
-        assertEquals("new1", session.first)
-        assertEquals("/session", server.takeRequest().path)
-        assertEquals("/session/old1", server.takeRequest().path) // 主动结束占用会话
-        assertEquals("/session", server.takeRequest().path) // 重试
+        val result = client().createSession("https://cdn/x", null, "720P", "bytevc2", "tv000001", true)
+        assertEquals(202, result.code)
+        assertEquals("tv000001", result.sessionId)
+        assertEquals("http://x/hls/tv000001/index.m3u8", result.hlsUrl)
+        assertEquals(RelayPhase.QUEUED, result.phase)
+        assertNull(result.error)
+        val recorded = server.takeRequest()
+        assertEquals("POST", recorded.method)
+        assertEquals("/session", recorded.path)
+        val body = JSONObject(recorded.body.readUtf8())
+        assertEquals("tv000001", body.optString("sessionId"))
+        assertTrue(body.optBoolean("async"))
+    }
+
+    @Test
+    fun `401 保留结构化令牌错误原文`() {
+        val message = "伴机令牌不匹配，请核对 TV 端播放设置"
+        server.enqueue(
+            MockResponse().setResponseCode(401).setBody(JSONObject().put("error", message).toString()),
+        )
+        val result = client().createSession("https://cdn/x", null, "720P", "bytevc2")
+        assertEquals(401, result.code)
+        assertEquals(message, result.error)
+    }
+
+    @Test
+    fun `sessionStatus 解析进度速度和失败原因`() {
+        server.enqueue(
+            MockResponse().setBody(
+                JSONObject()
+                    .put("sessionId", "tv000001")
+                    .put("state", "PREPARING")
+                    .put("ready", false)
+                    // 字符串数字也按 Double 转换，兼容伴机不同 JSON 序列化实现。
+                    .put("queuePosition", "1")
+                    .put("preparedBytes", "1024")
+                    .put("totalBytes", "4096")
+                    .put("speed", "1.25")
+                    .put("failReason", "取流失败")
+                    .toString(),
+            ),
+        )
+        val result = client().sessionStatus("tv000001")
+        assertEquals(200, result.code)
+        assertNull(result.error)
+        val status = result.status!!
+        assertEquals(RelayPhase.PREPARING, status.phase)
+        assertFalse(status.ready)
+        assertEquals(1, status.queuePosition)
+        assertEquals(1024L, status.preparedBytes)
+        assertEquals(4096L, status.totalBytes)
+        assertEquals(1.25, status.speed, 0.0001)
+        assertEquals("取流失败", status.failReason)
+        val recorded = server.takeRequest()
+        assertEquals("GET", recorded.method)
+        assertEquals("/session/tv000001", recorded.path)
+    }
+
+    @Test
+    fun `sessionStatus 对未知阶段和缺失字段安全降级`() {
+        server.enqueue(
+            MockResponse().setBody(JSONObject().put("state", "FUTURE_PHASE").toString()),
+        )
+        val status = client().sessionStatus("future1").status!!
+        assertEquals(RelayPhase.UNKNOWN, status.phase)
+        assertFalse(status.ready)
+        assertEquals(0, status.queuePosition)
+        assertEquals(0L, status.preparedBytes)
+        assertEquals(0L, status.totalBytes)
+        assertTrue("speed 缺失应为 NaN", status.speed.isNaN())
+        assertNull(status.failReason)
+    }
+
+    @Test
+    fun `sessionStatus 保留 404 和 410 错误码`() {
+        listOf(404, 410).forEach { code ->
+            server.enqueue(
+                MockResponse().setResponseCode(code)
+                    .setBody(JSONObject().put("error", if (code == 404) "会话不存在" else "会话已取消").toString()),
+            )
+        }
+        val client = client()
+        val missing = client.sessionStatus("missing1")
+        assertEquals(404, missing.code)
+        assertNull(missing.status)
+        assertEquals("会话不存在", missing.error)
+        val gone = client.sessionStatus("gone1")
+        assertEquals(410, gone.code)
+        assertNull(gone.status)
+        assertEquals("会话已取消", gone.error)
     }
 
     @Test
