@@ -666,6 +666,21 @@ class ContentRepositoryTest {
     }
 
     @Test
+    fun catalogSearchRanksTheExactSeasonAheadOfRelatedSuggestions() {
+        val repo = repository { request ->
+            if (request.url.encodedPath == "/api/search/result") throw ContentHttpException(444)
+            """{"suggest_list":[
+                {"video_data":{"series_id":"6","series_title":"大师兄，你该出手了第六季"}},
+                {"video_data":{"series_id":"2","series_title":"大佬，你该出手了第二季"}},
+                {"video_data":{"series_id":"1","series_title":"大佬，你该出手了第一季"}}
+            ]}"""
+        }
+
+        val result = repo.searchCatalog("大佬, 你该出手了第一季")
+        assertEquals(listOf("1", "6", "2"), result.items.map { it.id })
+    }
+
+    @Test
     fun catalogSearchPreservesWebsiteErrorWhenSuggestionsHaveNoSeries() {
         val repo = repository { request ->
             if (request.url.encodedPath == "/api/search/result") throw ContentHttpException(444)
