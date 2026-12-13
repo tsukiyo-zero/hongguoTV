@@ -21,8 +21,8 @@ android {
         applicationId = "io.github.tsukiyo_zero.guoyingtv"
         minSdk = 23
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 82
-        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.1.41"
+        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 83
+        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.1.42"
     }
     buildFeatures { buildConfig = true }
     testOptions {
