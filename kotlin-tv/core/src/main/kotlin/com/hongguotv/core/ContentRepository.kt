@@ -103,6 +103,7 @@ data class CatalogPage(
     val ranking: ComicRanking? = null,
     val discovery: DiscoveryInfo? = null,
     val trialHints: Map<String, TrialHint> = emptyMap(),
+    val fromSearchSuggestions: Boolean = false,
 )
 
 data class StreamInfo(val url: String, val key: ByteArray?, val quality: String)
@@ -549,13 +550,7 @@ constructor(
         val clean = keyword.trim()
         if (clean.isEmpty()) return emptyList()
         require(clean.length <= 80)
-        val raw =
-            text(
-                "$site/incent_resource/suggestion?app_id=8662&web_id=$suggestionWebId&query=${Signer.encode(clean)}&count=8"
-            )
-        val rows = JSONObject(raw).optJSONArray("suggest_list") ?: throw IOException("搜索联想暂不可用")
-        return rows
-            .objects()
+        return searchSuggestionRows(clean)
             .map {
                 it.str("name").ifBlank {
                     it.optJSONArray("display_words")?.optString(0).orEmpty().trim()
@@ -564,6 +559,35 @@ constructor(
             .filter { it.isNotBlank() && it.length <= 80 }
             .distinct()
             .take(8)
+    }
+
+    private fun searchSuggestionRows(keyword: String): List<JSONObject> {
+        val raw = text(
+            "$site/incent_resource/suggestion?app_id=8662&web_id=$suggestionWebId&query=${Signer.encode(keyword)}&count=8"
+        )
+        return JSONObject(raw).optJSONArray("suggest_list")?.objects()
+            ?: throw IOException("搜索联想暂不可用")
+    }
+
+    // 官网完整搜索不可用时，首屏只展示联想接口提供的真实剧集。
+    fun searchCatalog(keyword: String, page: Int = 1): CatalogPage {
+        try {
+            return searchAll(keyword, page)
+        } catch (problem: ContentHttpException) {
+            if (page != 1 || problem.statusCode !in setOf(403, 444)) throw problem
+
+            val items = try {
+                valid(searchSuggestionRows(keyword.trim()).mapNotNull { it.optJSONObject("video_data") }.map(::card))
+            } catch (failure: Exception) {
+                RequestScope.ensureActive()
+                if (failure !is IOException && failure !is org.json.JSONException) throw failure
+                problem.addSuppressed(failure)
+                throw problem
+            }
+            RequestScope.ensureActive()
+            if (items.isEmpty()) throw problem
+            return CatalogPage(items.take(8), false, fromSearchSuggestions = true)
+        }
     }
 
     /** The public website now loads cross-category results through its JSON endpoint. */

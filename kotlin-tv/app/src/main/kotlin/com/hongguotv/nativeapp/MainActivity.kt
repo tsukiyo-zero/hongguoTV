@@ -1369,7 +1369,7 @@ class MainActivity : Activity() {
                         when (requestTab) {
                             0 -> repository.home(requestPage, requestType)
                             2 -> repository.comicRanking(requestPage)
-                            else -> repository.searchAll(requestQuery, requestPage)
+                            else -> repository.searchCatalog(requestQuery, requestPage)
                         }
                     result
                 },
@@ -1392,6 +1392,9 @@ class MainActivity : Activity() {
                         catalog = result.items
                         hasMore = result.hasMore
                         ranking = result.ranking
+                        if (result.fromSearchSuggestions) {
+                            Toast.makeText(this, "完整搜索暂不可用，已显示联想剧集", Toast.LENGTH_LONG).show()
+                        }
                         val keepNav = nav.any { it.hasFocus() }
                         val keepType = typeButtons.values.any { it.hasFocus() }
                         val keepInput = searchInput?.hasFocus() == true
