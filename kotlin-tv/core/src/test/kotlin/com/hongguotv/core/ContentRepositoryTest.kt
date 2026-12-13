@@ -643,6 +643,39 @@ class ContentRepositoryTest {
     }
 
     @Test
+    fun catalogSearchUsesPlayableSuggestionsOnlyOnRejectedFirstPage() {
+        for (status in listOf(403, 444)) {
+            val requests = mutableListOf<Request>()
+            val repo = repository { request ->
+                requests += request
+                if (request.url.encodedPath == "/api/search/result") throw ContentHttpException(status)
+                assertEquals("/incent_resource/suggestion", request.url.encodedPath)
+                """{"suggest_list":[{"name":"普通联想词","video_data":{}},{"video_data":{"series_id":7717214683136003134,"series_title":"大师兄，你该出手了第六季","episode_cnt":454}},{"video_data":{"series_id":"7717214683136003134","series_title":"重复"}}]}"""
+            }
+            val keyword = "大师兄，你该出手了"
+            val result = repo.searchCatalog(keyword)
+            assertEquals("7717214683136003134", result.items.single().id)
+            assertEquals("大师兄，你该出手了第六季", result.items.single().title)
+            assertTrue(result.fromSearchSuggestions)
+            assertFalse(result.hasMore)
+            assertTrue(requests.all { it.url.queryParameter("query") == keyword })
+            requests.clear()
+            assertThrows(ContentHttpException::class.java) { repo.searchCatalog(keyword, 2) }
+            assertEquals("/api/search/result", requests.single().url.encodedPath)
+        }
+    }
+
+    @Test
+    fun catalogSearchPreservesWebsiteErrorWhenSuggestionsHaveNoSeries() {
+        val repo = repository { request ->
+            if (request.url.encodedPath == "/api/search/result") throw ContentHttpException(444)
+            """{"suggest_list":[{"name":"只有文字","video_data":{}}]}"""
+        }
+        val problem = assertThrows(ContentHttpException::class.java) { repo.searchCatalog("测试") }
+        assertEquals(444, problem.statusCode)
+    }
+
+    @Test
     fun playbackSignsRegisteredIdentifiersAndKeepsThemAcrossEpisodes() {
         val requests = mutableListOf<Request>()
         val repo = repository { request ->
