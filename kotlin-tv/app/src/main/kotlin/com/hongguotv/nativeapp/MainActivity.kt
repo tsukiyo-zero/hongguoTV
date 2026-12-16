@@ -2557,7 +2557,7 @@ class MainActivity : Activity() {
         val body = base(series.title)
         message(body, "正在加载剧集…")
         work(
-            { repository.detail(series.id) },
+            { repository.detail(series) },
             { result ->
                 detail = result
                 library.observeFavorite(
@@ -5168,7 +5168,7 @@ class MainActivity : Activity() {
             sleepStopped || pausedForLifecycle || detail?.series?.id != current.series.id) return
         val token = seasonGeneration
         playbackText.text = "正在加载下一季…"
-        work({ repository.detail(next.series.id) }, { result ->
+        work({ repository.detail(next.series) }, { result ->
             if (token == seasonGeneration && foreground && !seasonSuppressed) {
                 detailCloudProgress = null
                 detail = result

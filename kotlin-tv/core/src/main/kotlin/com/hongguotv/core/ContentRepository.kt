@@ -787,26 +787,38 @@ constructor(
         throw IOException("相关作品暂时无法加载，请重试", failure)
     }
 
-    fun detail(id: String): Detail {
-        require(id.matches(VidFormat.PATTERN))
-        val o =
+    fun detail(id: String): Detail = detail(Series(id, ""))
+
+    fun detail(series: Series): Detail {
+        val id = series.id
+        require(VidFormat.isValid(id))
+        val directory = appDirectoryEpisodes(id)
+        return resolveDetail(series, directory) {
             router("$site/detail?series_id=$id")
                 .optJSONObject("detail_page")
                 ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
-        // 2026-11-27 起网页详情只给前 3 集且 vid 变成 `v1_` 前缀（播放接口不认），
-        // 完整分集改由 App 目录接口提供（数字 item_id）；网页结果作为兜底。
-        val episodes =
-            appDirectoryEpisodes(id).ifEmpty {
-                val raw = o.optJSONArray("vid_list") ?: throw IOException("分集暂不可用")
-                (0 until raw.length()).map { raw.getString(it) }
-            }
-        if (
-            episodes.isEmpty() ||
-                episodes.any { !it.matches(VidFormat.PATTERN) } ||
-                episodes.distinct().size != episodes.size
-        )
-            throw IOException("分集数据异常")
-        return Detail(card(o).copy(id = id), episodes)
+        }
+    }
+
+    internal fun resolveDetail(series: Series, directory: List<String>, web: () -> JSONObject): Detail {
+        // 电视入口已有剧集卡片，目录有效时不依赖网页，避免验证码页阻塞播放。
+        val valid = directory.isNotEmpty() && directory.all(VidFormat::isValid) &&
+            directory.distinct().size == directory.size
+        if (valid && series.title.isNotBlank()) return Detail(series, directory)
+        val page = try {
+            web()
+        } catch (error: Exception) {
+            if (!valid || Thread.currentThread().isInterrupted) throw error
+            return Detail(series, directory)
+        }
+        val metadata = card(page).copy(id = series.id)
+        if (valid) return Detail(metadata, directory)
+        val raw = page.optJSONArray("vid_list") ?: throw IOException("分集暂不可用")
+        val episodes = (0 until raw.length()).map { raw.getString(it) }
+        if (episodes.isEmpty() || episodes.any { !VidFormat.isValid(it) || it.startsWith("v1_") } ||
+            episodes.distinct().size != episodes.size
+        ) throw IOException("分集数据异常")
+        return Detail(metadata, episodes)
     }
 
     /**
@@ -857,7 +869,8 @@ constructor(
                 val root = runCatching { JSONObject(text) }.getOrNull() ?: return emptyList()
                 val list = root.optJSONObject("data")?.optJSONArray("item_data_list") ?: return emptyList()
                 (0 until list.length())
-                    .mapNotNull { list.optJSONObject(it)?.optString("item_id")?.takeIf(VidFormat::isValid) }
+                    // 任一集缺失都不能跳过，否则后续集号和续播位置会错位。
+                    .map { list.optJSONObject(it)?.optString("item_id", "") ?: return emptyList() }
             }
         } catch (problem: Exception) {
             if (Thread.currentThread().isInterrupted) throw problem

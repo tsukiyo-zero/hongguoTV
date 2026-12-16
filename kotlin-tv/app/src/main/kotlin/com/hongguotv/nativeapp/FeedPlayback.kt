@@ -191,7 +191,7 @@ internal class PublicFeedBackend(
         startupCache?.saveCursor(cacheIdentity, category?.route ?: "recommend", cursor.snapshot())
     }
 
-    override fun detail(series: Series) = timed("detail") { repository.detail(series.id) }
+    override fun detail(series: Series) = timed("detail") { repository.detail(series) }
 
     private fun open(id: String, speculative: Boolean = false): OpenedStream =
         openStream(
