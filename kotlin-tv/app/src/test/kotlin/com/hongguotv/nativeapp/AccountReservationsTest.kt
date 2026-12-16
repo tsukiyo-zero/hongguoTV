@@ -171,23 +171,9 @@ class AccountReservationsTest {
             }
         try {
             val library = get("library") as Library
-            Library::class
-                .java
-                .getDeclaredField("index")
-                .apply { isAccessible = true }
-                .set(
-                    library,
-                    LibraryIndex(
-                        BackupData(
-                            emptyList(),
-                            emptyList(),
-                            emptySet(),
-                            emptyList(),
-                            BackupSettings(),
-                        )
-                    ),
-                )
             val account = get("cloudAccount") as AccountController
+            flush(account)
+            awaitLibraryStartup(library)
             set(account, "credentials", AccountCredentials("test-only"))
             set(
                 account,
@@ -234,7 +220,9 @@ class AccountReservationsTest {
             assertTrue(texts(root).any { it.text.toString() == "待上线 · 1" })
             assertTrue(texts(root).any { it.text.toString() == "已上线测试剧" })
             assertFalse(texts(root).any { it.text.toString() == "待上线测试剧" })
-            texts(root).single { it.text.toString() == "待上线 · 1" }.performClick()
+            assertTrue(texts(root).single { it.text.toString() == "待上线 · 1" }.requestFocus())
+            ShadowLooper.idleMainLooper()
+            assertTrue(texts(root).single { it.text.toString() == "待上线 · 1" }.hasFocus())
             assertFalse(texts(root).any { it.text.toString() == "已上线测试剧" })
             assertTrue(texts(root).any { it.text.toString() == "待上线测试剧" })
             @Suppress("UNCHECKED_CAST") val cards = get("catalogCards") as Map<String, View>

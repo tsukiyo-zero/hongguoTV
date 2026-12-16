@@ -519,10 +519,12 @@ class MainActivity : Activity() {
             }
             if (screen == "catalog" && accountCatalog() && library.isLoaded) {
                 val focusNav = nav.any { it.hasFocus() }
-                val focusSource = sourceButtons.any { it.hasFocus() }
+                val focusSource = sourceButtons.indexOfFirst { it.hasFocus() }
+                val focusFilter = reservationFilters.indexOfFirst { it.hasFocus() }
                 val focusManage = historyManage?.hasFocus() == true
                 showCatalog(focusNav = focusNav)
-                if (focusSource) sourceButtons.getOrNull(1)?.requestFocus()
+                if (focusSource >= 0) sourceButtons.getOrNull(focusSource)?.requestFocus()
+                else if (focusFilter >= 0) reservationFilters.getOrNull(focusFilter)?.requestFocus()
                 else if (focusManage) historyManage?.requestFocus()
                 if (cloudAccount.signedIn) {
                     if (
@@ -858,6 +860,26 @@ class MainActivity : Activity() {
             pending = tab == 5 && !reservationOnline,
             added = update?.added ?: 0,
         )
+    }
+
+    private fun addLibraryOption(
+        parent: LinearLayout,
+        label: String,
+        selected: Boolean,
+        options: List<View>,
+        select: () -> Unit,
+    ): TextView {
+        val option = addButton(parent, label, selected) { if (!selected) select() }
+        if (selected) return option
+        val paint = option.onFocusChangeListener
+        option.setOnFocusChangeListener { view, focused ->
+            paint?.onFocusChange(view, focused)
+            // 等焦点移动完成再重建列表，已离开或已被替换的按钮不再触发切换。
+            if (focused) main.post {
+                if (screen == "catalog" && option in options && option.hasFocus()) select()
+            }
+        }
+        return option
     }
 
     private fun switchLibrarySource(account: Boolean) {
@@ -1270,13 +1292,14 @@ class MainActivity : Activity() {
                     if (tab == 3) librarySources.accountFavorites else librarySources.accountHistory
                 listOf(false, true).forEach { remote ->
                     sourceButtons +=
-                        addButton(
+                        addLibraryOption(
                                 sources,
                                 if (tab == 3) if (remote) "账户收藏" else "本机收藏"
                                 else if (remote) "账户历史" else "本机历史",
                                 account == remote,
+                                sourceButtons,
                             ) {
-                                if (account != remote) switchLibrarySource(remote)
+                                switchLibrarySource(remote)
                             }
                             .apply {
                                 nextFocusUpId =
@@ -1318,17 +1341,24 @@ class MainActivity : Activity() {
                     val category = cloudAccount.reservationState(online)
                     val count = if (category.loaded) category.rows.size.toString() else "—"
                     reservationFilters +=
-                        addButton(
+                        addLibraryOption(
                                 filters,
                                 "${if(online) "已上线" else "待上线"} · $count",
                                 reservationOnline == online,
+                                reservationFilters,
                             ) {
                                 reservationOnline = online
                                 page = 1
                                 catalogFocus = ""
                                 showCatalog()
+                                reservationFilters.getOrNull(if (online) 0 else 1)?.requestFocus()
                             }
                             .apply { nextFocusUpId = historyManage!!.id }
+                }
+                reservationFilters.forEach {
+                    it.nextFocusLeftId = reservationFilters.first().id
+                    it.nextFocusRightId = reservationFilters.last().id
+                    it.nextFocusDownId = it.id
                 }
                 container.addView(filters)
                 historyManage?.nextFocusDownId =
