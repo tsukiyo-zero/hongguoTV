@@ -98,17 +98,21 @@ class LowEndPlaybackTest {
     fun prefetchWindowUsesRemainingWallTimeAndRejectsUnknownDuration() {
         assertFalse(PrefetchPolicy.nearEnd(5_000, 180_000, 1f))
         assertTrue(PrefetchPolicy.nearEnd(150_000, 180_000, 1f))
+        assertTrue(PrefetchPolicy.nearEnd(120_000, 180_000, 1f))
+        assertFalse(PrefetchPolicy.nearEnd(119_999, 180_000, 1f))
         assertTrue(PrefetchPolicy.nearEnd(120_000, 180_000, 2f))
-        assertFalse(PrefetchPolicy.nearEnd(150_000, 180_000, .5f))
+        assertFalse(PrefetchPolicy.nearEnd(59_999, 180_000, 2f))
+        assertTrue(PrefetchPolicy.nearEnd(150_000, 180_000, .5f))
+        assertFalse(PrefetchPolicy.nearEnd(149_999, 180_000, .5f))
         assertFalse(PrefetchPolicy.nearEnd(0, 0, 1f))
         assertFalse(PrefetchPolicy.nearEnd(0, 180_000, Float.NaN))
     }
 
     @Test
-    fun nextEpisodeWarmupUsesThirtySecondsAndStableBufferedPlayback() {
+    fun nextEpisodeWarmupUsesSixtySecondsAndStableBufferedPlayback() {
         assertTrue(PrefetchPolicy.canStart(32000, 60000, 1f, 1500, 5000))
-        assertTrue(PrefetchPolicy.canStart(150000, 180000, 1f, 3000, 10000))
-        assertFalse(PrefetchPolicy.canStart(149999, 180000, 1f, 3000, 10000))
+        assertTrue(PrefetchPolicy.canStart(120000, 180000, 1f, 3000, 10000))
+        assertFalse(PrefetchPolicy.canStart(119999, 180000, 1f, 3000, 10000))
         assertFalse(PrefetchPolicy.canStart(32000, 60000, 1f, 1499, 10000))
         assertFalse(PrefetchPolicy.canStart(32000, 60000, 1f, 3000, 4999))
         assertTrue(PrefetchPolicy.canStart(58000, 60000, 1f, 3000, 2000))
@@ -116,6 +120,31 @@ class LowEndPlaybackTest {
         assertFalse(PrefetchPolicy.canStart(60000, 60000, 1f, 3000, 10000))
         assertFalse(PrefetchPolicy.canStart(0, 60000, Float.NaN, 3000, 10000))
         assertEquals(2 * 1024 * 1024, PrefetchPolicy.WARM_BYTES)
+    }
+
+    @Test
+    fun relayPrefetchWindowIsShortUntilCurrentTranscodeCompletes() {
+        assertEquals(60_000L, PrefetchPolicy.relayWindowMs(relayPlaying = false, relayCompleted = false))
+        assertEquals(60_000L, PrefetchPolicy.relayWindowMs(relayPlaying = false, relayCompleted = true))
+        assertEquals(15_000L, PrefetchPolicy.relayWindowMs(relayPlaying = true, relayCompleted = false))
+        assertEquals(60_000L, PrefetchPolicy.relayWindowMs(relayPlaying = true, relayCompleted = true))
+    }
+
+    @Test
+    fun relayWindowBoundariesRespectSpeedAndShortEpisodes() {
+        assertTrue(PrefetchPolicy.nearEnd(170_000, 180_000, 1f, PrefetchPolicy.RELAY_WINDOW_MS))
+        assertFalse(PrefetchPolicy.nearEnd(164_000, 180_000, 1f, PrefetchPolicy.RELAY_WINDOW_MS))
+        assertTrue(PrefetchPolicy.nearEnd(150_000, 180_000, 2f, PrefetchPolicy.RELAY_WINDOW_MS))
+        assertFalse(PrefetchPolicy.nearEnd(149_999, 180_000, 2f, PrefetchPolicy.RELAY_WINDOW_MS))
+        assertTrue(PrefetchPolicy.canStart(170_000, 180_000, 1f, 1500, 5000, PrefetchPolicy.RELAY_WINDOW_MS))
+        assertFalse(PrefetchPolicy.canStart(164_000, 180_000, 1f, 1500, 5000, PrefetchPolicy.RELAY_WINDOW_MS))
+        assertFalse(PrefetchPolicy.nearEnd(170_000, 180_000, 1f, 0L))
+    }
+
+    @Test
+    fun finalRetryWindowStartsTwentyFiveSecondsBeforeEnd() {
+        assertTrue(PrefetchPolicy.nearEnd(155_000, 180_000, 1f, PrefetchPolicy.FINAL_RETRY_WINDOW_MS))
+        assertFalse(PrefetchPolicy.nearEnd(154_999, 180_000, 1f, PrefetchPolicy.FINAL_RETRY_WINDOW_MS))
     }
 
     @Test

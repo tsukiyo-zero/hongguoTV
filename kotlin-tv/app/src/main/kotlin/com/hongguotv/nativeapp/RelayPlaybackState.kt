@@ -118,6 +118,63 @@ internal fun relayTargetPlayerPosition(baseOffsetMs: Long, requestedEpisodeMs: L
 internal fun relayShouldSendOffset(protocolVersion: Int, positionMs: Long): Boolean =
     protocolVersion >= 3 && positionMs > 0L
 
+/** 伴机队列自动切换所需的旧集进度与新会话基准；只做纯计算，不改外部状态。 */
+internal data class RelayQueuedAdvance(
+    val oldEpisodePositionMs: Long,
+    val oldDurationMs: Long,
+    val oldSessionId: String?,
+    val oldHost: String,
+    val newBaseOffsetMs: Long,
+)
+
+/** 计算伴机队列切换时的旧集进度与新会话基准；旧位置按旧基准偏移换算为集内位置。 */
+internal fun relayQueuedAdvance(
+    oldPlayerPositionMs: Long,
+    episodeDurationMs: Long,
+    oldBaseOffsetMs: Long,
+    oldSessionId: String?,
+    oldHost: String,
+    nextBaseOffsetMs: Long,
+): RelayQueuedAdvance {
+    val oldPosition = relayEpisodePosition(oldBaseOffsetMs, oldPlayerPositionMs)
+    return RelayQueuedAdvance(
+        oldEpisodePositionMs = oldPosition,
+        oldDurationMs = maxOf(episodeDurationMs.coerceAtLeast(0L), oldPosition),
+        oldSessionId = oldSessionId?.takeIf(String::isNotBlank),
+        oldHost = oldHost,
+        newBaseOffsetMs = nextBaseOffsetMs.coerceAtLeast(0L),
+    )
+}
+
+/** 下一集伴机预创建进行中或已入队时暂停速度警告累计，避免预创建抢 CPU 触发提示。 */
+internal fun shouldSuppressRelaySpeedWarning(
+    prefetchActive: Boolean,
+    slotFresh: Boolean,
+    queuedRelay: Boolean,
+): Boolean = prefetchActive || slotFresh || queuedRelay
+
+/** 合并后的伴机设置输入：规范化地址与最终令牌。 */
+internal data class RelaySettingsInput(
+    val host: String,
+    val token: String,
+)
+
+/**
+ * 合并手机扫码输入与电视当前输入：手机留空字段沿用电视已有值，
+ * 返回 null 表示最终地址无效；令牌是否为空由调用方决定如何提示。
+ */
+internal fun resolveRelaySettingsInput(
+    phoneHost: String?,
+    phoneToken: String?,
+    tvHost: String,
+    tvToken: String,
+): RelaySettingsInput? {
+    val rawHost = phoneHost?.trim().takeUnless { it.isNullOrEmpty() } ?: tvHost.trim()
+    val host = RelayClient.normalizeHost(rawHost) ?: return null
+    val token = phoneToken?.trim().takeUnless { it.isNullOrEmpty() } ?: tvToken.trim()
+    return RelaySettingsInput(host, token)
+}
+
 /**
  * 伴机删除队列：失败时保留 endpoint+id，下一次播放或重试可再次删除。
  * execute 由 MainActivity 注入守护单线程池，测试则直接同步执行。

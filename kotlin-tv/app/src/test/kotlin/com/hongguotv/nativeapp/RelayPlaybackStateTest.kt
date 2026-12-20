@@ -108,4 +108,61 @@ class RelayPlaybackStateTest {
         assertFalse(relayShouldSendOffset(3, 0L))
         assertFalse(relayShouldSendOffset(2, 1_000L))
     }
+
+    @Test fun `伴机队列切换换算旧集进度并携带旧会话`() {
+        val advance =
+            relayQueuedAdvance(
+                oldPlayerPositionMs = 5_000,
+                episodeDurationMs = 30_000,
+                oldBaseOffsetMs = 1_000,
+                oldSessionId = "sid-old",
+                oldHost = "192.168.1.2:46521",
+                nextBaseOffsetMs = 0,
+            )
+        assertEquals(6_000, advance.oldEpisodePositionMs)
+        assertEquals(30_000, advance.oldDurationMs)
+        assertEquals("sid-old", advance.oldSessionId)
+        assertEquals("192.168.1.2:46521", advance.oldHost)
+        assertEquals(0, advance.newBaseOffsetMs)
+    }
+
+    @Test fun `伴机队列切换钳制非法位置并忽略空白会话`() {
+        val advance =
+            relayQueuedAdvance(
+                oldPlayerPositionMs = -500,
+                episodeDurationMs = 1_000,
+                oldBaseOffsetMs = -10,
+                oldSessionId = "  ",
+                oldHost = "host",
+                nextBaseOffsetMs = -5,
+            )
+        assertEquals(0, advance.oldEpisodePositionMs)
+        assertEquals(1_000, advance.oldDurationMs)
+        assertNull(advance.oldSessionId)
+        assertEquals(0, advance.newBaseOffsetMs)
+    }
+
+    @Test fun `下一集伴机准备或入队时抑制速度警告`() {
+        assertTrue(shouldSuppressRelaySpeedWarning(prefetchActive = true, slotFresh = false, queuedRelay = false))
+        assertTrue(shouldSuppressRelaySpeedWarning(prefetchActive = false, slotFresh = true, queuedRelay = false))
+        assertTrue(shouldSuppressRelaySpeedWarning(prefetchActive = false, slotFresh = false, queuedRelay = true))
+        assertFalse(shouldSuppressRelaySpeedWarning(prefetchActive = false, slotFresh = false, queuedRelay = false))
+    }
+
+    @Test fun `手机扫码留空地址或令牌时沿用电视已有值`() {
+        assertEquals(
+            RelaySettingsInput("192.168.6.231:46521", "12345678"),
+            resolveRelaySettingsInput("", "", "192.168.6.231:46521", "12345678"),
+        )
+        assertEquals(
+            RelaySettingsInput("192.168.6.231:46521", "abcd1234"),
+            resolveRelaySettingsInput("  ", " abcd1234 ", "192.168.6.231:46521", "12345678"),
+        )
+        assertEquals(
+            RelaySettingsInput("192.168.6.100:46521", "12345678"),
+            resolveRelaySettingsInput(" 192.168.6.100 ", "", "192.168.6.231:46521", "12345678"),
+        )
+        assertNull(resolveRelaySettingsInput("", "12345678", "", ""))
+        assertNull(resolveRelaySettingsInput("bad host", "12345678", "192.168.6.231:46521", "12345678"))
+    }
 }
