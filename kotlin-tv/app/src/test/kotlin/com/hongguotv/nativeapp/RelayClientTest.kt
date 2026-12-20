@@ -116,6 +116,7 @@ class RelayClientTest {
         assertEquals("bytevc1", body.optString("codec"))
         assertFalse("未预生成 ID 时不应发送 sessionId", body.has("sessionId"))
         assertFalse("同步创建不应显式发送 async", body.has("async"))
+        assertFalse("未传偏移时不应发送 offsetSec", body.has("offsetSec"))
         assertEquals("/session", recorded.path)
     }
 
@@ -222,6 +223,7 @@ class RelayClientTest {
         assertEquals(0L, status.totalBytes)
         assertTrue("speed 缺失应为 NaN", status.speed.isNaN())
         assertNull(status.failReason)
+        assertEquals(0.0, status.startOffsetSec, 1e-9)
     }
 
     @Test
@@ -260,5 +262,35 @@ class RelayClientTest {
         store.host = "192.168.1.100:46521"
         assertTrue(RelayStore(context).enabled)
         assertEquals("192.168.1.100:46521", RelayStore(context).host)
+    }
+
+    @Test
+    fun `创建会话按需发送起始偏移且状态解析基准位置`() {
+        server.enqueue(
+            MockResponse().setResponseCode(202).setBody(
+                JSONObject()
+                    .put("sessionId", "tv000002")
+                    .put("hlsUrl", "http://x/hls/tv000002/index.m3u8")
+                    .toString(),
+            ),
+        )
+        val created = client().createSession(
+            "https://cdn/x", null, "720P", "bytevc2", "tv000002", true, offsetSec = 12.5,
+        )
+        assertEquals(202, created.code)
+        val body = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals(12.5, body.getDouble("offsetSec"), 1e-9)
+
+        server.enqueue(
+            MockResponse().setBody(
+                JSONObject()
+                    .put("state", "RUNNING")
+                    .put("ready", true)
+                    .put("startOffsetSec", 11.8)
+                    .toString(),
+            ),
+        )
+        val status = client().sessionStatus("tv000002").status!!
+        assertEquals(11.8, status.startOffsetSec, 1e-9)
     }
 }

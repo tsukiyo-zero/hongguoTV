@@ -37,6 +37,8 @@ class RelayServer(
         val codec: String,
         /** 仅用于异常信息精确脱敏；启动上下文读取后立即随引用一起释放。 */
         val keyB64: String,
+        /** 会话首次转码的起始偏移秒；缺省 0 保持旧协议行为。 */
+        val offsetSec: Double = 0.0,
     )
 
     private val server = HttpServer.create(InetSocketAddress(port), 16)
@@ -54,7 +56,7 @@ class RelayServer(
                 ?: error("会话缺少取流参数")
             // 只在本次启动读取后释放引用；同 ID 重试拿到的是同一个 entry，不会覆盖原始请求。
             entry.startContext = null
-            startSession(entry, request.info, request.codec, request.keyB64)
+            startSession(entry, request.info, request.codec, request.keyB64, request.offsetSec)
         }
     }
 
@@ -84,7 +86,7 @@ class RelayServer(
         val id = newLegacySessionId()
         val keyB64 = info.key?.let { Base64.getEncoder().encodeToString(it) }.orEmpty()
         val fingerprint = fingerprint(info.url, keyB64, codec, info.quality)
-        val request = StartRequest(info, codec, keyB64)
+        val request = StartRequest(info, codec, keyB64, 0.0)
         return manager.createSync(id, fingerprint, request) as? Session
             ?: error("同步构建必须返回真实 Session")
     }
@@ -99,6 +101,7 @@ class RelayServer(
         info: StreamInfo,
         codec: String,
         keyB64: String,
+        offsetSec: Double,
     ): Session {
         val fileMode = codec.lowercase() !in setOf("bytevc2", "bvc2")
         entry.redactionKeyB64 = keyB64.takeIf(String::isNotBlank)
@@ -178,6 +181,7 @@ class RelayServer(
                     // 终态回调只释放名额并调度 FIFO；不能在 Session 的进程守望线程里等待管理锁或删目录。
                     manager.onSessionTerminal(entry)
                 },
+                initialOffsetSec = offsetSec,
             )
         } catch (problem: Throwable) {
             // 准备失败不会进入自然终态回调；主动关闭本轮已创建的取流通道，closeOnce 防止 DELETE 再关一次。
@@ -267,6 +271,7 @@ class RelayServer(
         val codec: String,
         val fingerprint: String,
         val keyB64: String,
+        val offsetSec: Double,
     )
 
     private fun createSession(exchange: HttpExchange) {
@@ -281,7 +286,7 @@ class RelayServer(
 
         val id = parameters.id
         // 取流上下文与新条目在 manager 的同一把锁内登记；同 ID 重试复用原 entry，不覆盖其请求。
-        val request = StartRequest(parameters.info, parameters.codec, parameters.keyB64)
+        val request = StartRequest(parameters.info, parameters.codec, parameters.keyB64, parameters.offsetSec)
 
         if (parameters.async) {
             val entry =
@@ -359,8 +364,11 @@ class RelayServer(
             if (body.has("sessionId")) body.optString("sessionId") else newLegacySessionId()
         require(id.matches(SESSION_ID_REGEX)) { "sessionId 无效" }
         val async = body.optBoolean("async", false)
+        val offsetSec =
+            if (body.has("offsetSec")) body.optDouble("offsetSec", Double.NaN) else 0.0
+        require(offsetSec.isFinite() && offsetSec >= 0.0) { "offsetSec 无效" }
         val fingerprint = fingerprint(url, keyB64, codec, quality)
-        return CreateParameters(id, async, StreamInfo(url, key, quality), codec, fingerprint, keyB64)
+        return CreateParameters(id, async, StreamInfo(url, key, quality), codec, fingerprint, keyB64, offsetSec)
     }
 
     private fun sessionStatus(exchange: HttpExchange, path: String) {
@@ -400,6 +408,7 @@ class RelayServer(
                 .put("preparedBytes", entry.preparedBytes)
                 .put("totalBytes", entry.totalBytes)
                 .put("positionSec", positionSec)
+                .put("startOffsetSec", status?.startOffsetSec ?: 0.0)
                 // JSONObject.put(key, null) 会删除键；显式 NULL 才能保证旧端看到稳定字段。
                 .put("speed", speed ?: JSONObject.NULL)
                 .put("failReason", failReason ?: JSONObject.NULL)
@@ -469,6 +478,26 @@ class RelayServer(
         val file = backend.workDir.resolve(name).toFile()
         if (!file.isFile) return json(exchange, 404, JSONObject().put("error", "分段未生成"))
         val bytes = file.readBytes()
+        val responseBytes =
+            if (name.endsWith(".m3u8")) {
+                val text = String(bytes, Charsets.UTF_8)
+                val injected =
+                    if (text.startsWith("#EXTM3U")) {
+                        val lineEnd = text.indexOf('\n')
+                        if (lineEnd >= 0) {
+                            text.substring(0, lineEnd + 1) +
+                                "#EXT-X-START:TIME-OFFSET=0.0\n" +
+                                text.substring(lineEnd + 1)
+                        } else {
+                            text + "\n#EXT-X-START:TIME-OFFSET=0.0\n"
+                        }
+                    } else {
+                        text
+                    }
+                injected.toByteArray(Charsets.UTF_8)
+            } else {
+                bytes
+            }
         // 成功读取才刷新该 ID，不能让其他会话的 HLS 请求间接续期当前会话。
         entry.touch()
         exchange.responseHeaders.set(
@@ -476,8 +505,8 @@ class RelayServer(
             if (name.endsWith(".m3u8")) "application/vnd.apple.mpegurl" else "video/mp2t",
         )
         exchange.responseHeaders.set("Cache-Control", "no-store")
-        exchange.sendResponseHeaders(200, bytes.size.toLong())
-        exchange.responseBody.use { it.write(bytes) }
+        exchange.sendResponseHeaders(200, responseBytes.size.toLong())
+        exchange.responseBody.use { it.write(responseBytes) }
     }
 
     /** 解密后整份 MP4 按 Range 服务，供 ffmpeg 第二输入 demux AAC。 */
@@ -569,7 +598,7 @@ class RelayServer(
 
     companion object {
         /** REST 会话协议版本；旧 TV 忽略该字段，新 TV 据此启用 202/轮询流程。 */
-        private const val PROTOCOL_VERSION = 2
+        private const val PROTOCOL_VERSION = 3
 
         /** 新协议 ID 必须为 8–64 位字母、数字或连字符，先校验再映射工作目录。 */
         private val SESSION_ID_REGEX = Regex("[A-Za-z0-9-]{8,64}")

@@ -101,6 +101,11 @@ class MainActivity : Activity() {
     private var relayReuseForFailure: ReusableRelayWait? = null
     private var relaySlowCount = 0
     private var relaySlowHintShown = false
+    // 伴机 HLS 时间轴 0 对应的集内毫秒（直接播放或老伴机为 0），统一进度换算基准。
+    private var relayBaseOffsetMs = 0L
+    // 伴机起播一次性锚定：时间轴就绪后跳到目标相对位置，避免直播默认起播跳秒。
+    private var relayAnchorPending = false
+    private var relayAnchorTargetMs = 0L
     // 异步等待期间阻止通用“正在获取地址”文案覆盖排队位置；起播或失败后恢复原更新逻辑。
     private var relayWaiting = false
     private var relaySpeedWatch: Runnable? = null
@@ -418,7 +423,7 @@ class MainActivity : Activity() {
             hidePlaybackOverlay()
     }
     private val seekRunnable = Runnable {
-        pendingSeek?.let { player?.seekTo(it) }
+        pendingSeek?.let { player?.seekTo(relayPlayerPosition(relayBaseOffsetMs, it)) }
         pendingSeek = null
     }
 
@@ -3095,6 +3100,9 @@ class MainActivity : Activity() {
         relaySlowHintShown = false
         relayWaiting = false
         relaySourceStartedRequest = null
+        relayBaseOffsetMs = 0L
+        relayAnchorPending = false
+        relayAnchorTargetMs = 0L
         stopRelaySpeedWatch()
         playbackReady = false
         episodeDuration = 0
@@ -3748,7 +3756,8 @@ class MainActivity : Activity() {
             ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
 
     private fun currentPosition(): Long =
-        pendingSeek ?: player?.currentPosition?.takeIf { playbackReady } ?: startPosition
+        pendingSeek ?: player?.currentPosition?.takeIf { playbackReady }
+            ?.let { relayEpisodePosition(relayBaseOffsetMs, it) } ?: startPosition
 
     private fun cancelRecovery() {
         main.removeCallbacks(retryRunnable)
@@ -3980,6 +3989,7 @@ class MainActivity : Activity() {
         val host: String,
         val client: RelayClient,
         val newProtocol: Boolean,
+        val protocolVersion: Int,
         val pick: Rendition,
         val label: String,
     )
@@ -3996,7 +4006,8 @@ class MainActivity : Activity() {
         if (!health.optBoolean("ffmpegOk", false))
             throw RelayException("伴机缺少 VVC 解码器，请在其电脑上安装 ffmpeg 7+")
         // 不再读取 /health 的全局 session：多会话下其他设备的状态与本端无关。
-        val newProtocol = health.optInt("protocolVersion", 0) >= 2
+        val protocolVersion = health.optInt("protocolVersion", 0)
+        val newProtocol = protocolVersion >= 2
         val caps =
             health.optJSONArray("caps")?.let { json ->
                 (0 until json.length()).mapNotNull { json.optString(it).takeIf(String::isNotEmpty) }
@@ -4020,7 +4031,7 @@ class MainActivity : Activity() {
                     sourceH > 0 && sourceW > 0 -> append(" · 输出 $sourceW×$sourceH")
                 }
             }
-        return RelayTarget(host, client, newProtocol, pick, label)
+        return RelayTarget(host, client, newProtocol, protocolVersion, pick, label)
     }
 
     /**
@@ -4105,37 +4116,42 @@ class MainActivity : Activity() {
                 }
                 return@run ready
             }
-            try {
-                awaitRelayReady(
-                    target.client,
-                    requestId,
-                    sessionId,
-                    hlsUrl,
-                    target.label,
-                    generation,
-                    reusedSession = false,
-                    active = { nextRelaySlot.holds(ticket, sessionId) },
-                    onWaiting = {},
-                )
-            } catch (timeout: RelayWaitTimeoutException) {
-                // 等待超时不是失败：保留 PREPARING 会话，换集时继续等待。
-                android.util.Log.i(
-                    "HongguoTV",
-                    "Next relay still preparing episode=$episodeId; keeping session",
-                )
-                return@run preparing
-            } catch (problem: Exception) {
-                // 只有槽仍归本任务时才清理；被主线程接管或已清理时不能重复删除。
-                val owned = nextRelaySlot.removeIfHolds(ticket, sessionId)
-                if (owned != null &&
-                    problem !is RelaySessionInvalidatedException &&
-                    problem !is RelaySessionRejectedException
-                ) {
-                    enqueueRelayStop(target.host, sessionId)
+            val readyPlayback =
+                try {
+                    awaitRelayReady(
+                        target.client,
+                        requestId,
+                        sessionId,
+                        hlsUrl,
+                        target.label,
+                        generation,
+                        reusedSession = false,
+                        active = { nextRelaySlot.holds(ticket, sessionId) },
+                        onWaiting = {},
+                    )
+                } catch (timeout: RelayWaitTimeoutException) {
+                    // 等待超时不是失败：保留 PREPARING 会话，换集时继续等待。
+                    android.util.Log.i(
+                        "HongguoTV",
+                        "Next relay still preparing episode=$episodeId; keeping session",
+                    )
+                    return@run preparing
+                } catch (problem: Exception) {
+                    // 只有槽仍归本任务时才清理；被主线程接管或已清理时不能重复删除。
+                    val owned = nextRelaySlot.removeIfHolds(ticket, sessionId)
+                    if (owned != null &&
+                        problem !is RelaySessionInvalidatedException &&
+                        problem !is RelaySessionRejectedException
+                    ) {
+                        enqueueRelayStop(target.host, sessionId)
+                    }
+                    throw problem
                 }
-                throw problem
-            }
-            val ready = preparing.copy(state = NextRelayState.READY)
+            val ready =
+                preparing.copy(
+                    state = NextRelayState.READY,
+                    baseOffsetMs = readyPlayback.baseOffsetMs,
+                )
             if (!nextRelaySlot.upgradeReady(ticket, ready)) {
                 // 等待期间已被切集接管或清理，本任务不再触碰会话。
                 throw java.io.InterruptedIOException("下一集伴机会话已被接管")
@@ -4188,11 +4204,13 @@ class MainActivity : Activity() {
         requestId: String,
         reuse: ReusableRelayWait?,
         ticket: Int,
+        startPositionMs: Long,
     ): RelayPlayback {
         val target = relayTarget(episodeId)
         val host = target.host
         val client = target.client
         val newProtocol = target.newProtocol
+        val protocolVersion = target.protocolVersion
         val pick = target.pick
         val label = target.label
         if (reuse != null) {
@@ -4239,6 +4257,12 @@ class MainActivity : Activity() {
                 pick.codec,
                 sessionId = if (newProtocol) requestId else null,
                 async = newProtocol,
+                offsetSec =
+                    if (relayShouldSendOffset(protocolVersion, startPositionMs)) {
+                        startPositionMs / 1000.0
+                    } else {
+                        null
+                    },
             )
         // 老伴机 200 可能返回另一个实际 ID；只有成功响应才登记，409 中的占用 ID 绝不能删除。
         if (created.code in 200..299) {
@@ -4343,7 +4367,14 @@ class MainActivity : Activity() {
                     throw RelayException("伴机会话已停止，请重新重试")
                 }
                 // ready 是起播的唯一依据；RUNNING 但没有分段时仍继续等待。
-                if (status.ready) return RelayPlayback(sessionId, hlsUrl, qualityLabel)
+                if (status.ready) {
+                    return RelayPlayback(
+                        sessionId,
+                        hlsUrl,
+                        qualityLabel,
+                        relayBaseOffsetMsOf(status.startOffsetSec),
+                    )
+                }
                 val now = android.os.SystemClock.elapsedRealtime()
                 when (status.phase) {
                     RelayPhase.QUEUED -> {
@@ -4402,8 +4433,11 @@ class MainActivity : Activity() {
                         .setMimeType(MimeTypes.APPLICATION_M3U8)
                         .build(),
                 )
+        val relativeTarget = relayPlayerPosition(relayBaseOffsetMs, position)
+        relayAnchorTargetMs = relativeTarget
+        relayAnchorPending = true
         p.setMediaSource(source)
-        p.seekTo(position.coerceAtLeast(0))
+        p.seekTo(relativeTarget)
         p.prepare()
         // 倍速偏好对伴机源同样生效：此前切换伴机后会回落 1 倍速，需手动重按倍速。
         p.setPlaybackSpeed(library.playbackSpeed)
@@ -4454,6 +4488,7 @@ class MainActivity : Activity() {
         if (!alreadyRegistered) registerCreatedRelaySession(requestId, result.sessionId, relayStore.host)
         reusableRelayWait = null
         relayReuseForFailure = null
+        relayBaseOffsetMs = result.baseOffsetMs
         // 正式路径监听器可能仍挂着（硬解失败路径），换上伴机专用监听避免双重处理。
         playerListener?.let { player?.removeListener(it) }
         playerListener = null
@@ -4466,15 +4501,32 @@ class MainActivity : Activity() {
                         relaySessionId == result.sessionId &&
                         p.currentMediaItem?.mediaId == requestedId
 
+                private fun anchorRelayStartIfNeeded() {
+                    // setMediaSource/seekTo 阶段的占位时间轴仍处于 IDLE，不能提前消费锚定；
+                    // 等 prepare 后真实 HLS 时间轴就绪（BUFFERING/READY）再一次性跳转。
+                    if (!relayAnchorPending || p.currentTimeline.isEmpty ||
+                        p.playbackState == Player.STATE_IDLE
+                    )
+                        return
+                    relayAnchorPending = false
+                    p.seekTo(relayAnchorTargetMs)
+                }
+
+                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                    if (active()) anchorRelayStartIfNeeded()
+                }
+
                 override fun onRenderedFirstFrame() {
                     if (active() && waitingForFirstFrame) playbackFirstFrame()
                 }
 
                 override fun onPlaybackStateChanged(state: Int) {
                     if (!active()) return
+                    anchorRelayStartIfNeeded()
                     if (state == Player.STATE_READY) {
                         playbackReady = true
-                        episodeDuration = p.duration.coerceAtLeast(0)
+                        episodeDuration =
+                            relayEpisodePosition(relayBaseOffsetMs, p.duration.coerceAtLeast(0))
                         // 伴机源同样记录稳定起点，供下一集预加载判断当前播放已稳定。
                         if (readySince == 0L) readySince = android.os.SystemClock.elapsedRealtime()
                         if (hud.visibility == View.VISIBLE) updatePlaybackText()
@@ -4548,7 +4600,12 @@ class MainActivity : Activity() {
             relayAttempted = true
             relayWaiting = false
             beginRelayPlayback(
-                RelayPlayback(prepared.sessionId, prepared.hlsUrl, prepared.qualityLabel),
+                RelayPlayback(
+                    prepared.sessionId,
+                    prepared.hlsUrl,
+                    prepared.qualityLabel,
+                    baseOffsetMs = prepared.baseOffsetMs,
+                ),
                 requestedId,
                 prepared.requestId,
                 position,
@@ -4625,7 +4682,7 @@ class MainActivity : Activity() {
             }
         }
         work(
-            { relayOpen(requestedId, requestId, reuse, ticket) },
+            { relayOpen(requestedId, requestId, reuse, ticket, position) },
             { result ->
                 beginRelayPlayback(
                     result,
@@ -5185,8 +5242,8 @@ class MainActivity : Activity() {
             return
         }
         val p = player ?: return
-        val duration = p.duration.coerceAtLeast(0)
-        val position = pendingSeek ?: p.currentPosition
+        val duration = relayEpisodePosition(relayBaseOffsetMs, p.duration.coerceAtLeast(0))
+        val position = pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
         val state =
             when {
                 p.playbackState == Player.STATE_BUFFERING -> "缓冲中"
@@ -5234,7 +5291,8 @@ class MainActivity : Activity() {
         if (!playbackReady || p.duration <= 0) return
         main.removeCallbacks(seekRunnable)
         pendingSeek = null
-        p.seekTo(position.coerceIn(0, (p.duration - 500).coerceAtLeast(0)))
+        val relative = relayPlayerPosition(relayBaseOffsetMs, position)
+        p.seekTo(relative.coerceIn(0, (p.duration - 500).coerceAtLeast(0)))
         updatePlaybackText()
         syncMediaSession()
         showHud()
@@ -5269,7 +5327,7 @@ class MainActivity : Activity() {
         mediaSession.update(
             data.series.title,
             episodeIndex,
-            p?.duration?.coerceAtLeast(0) ?: 0,
+            relayEpisodePosition(relayBaseOffsetMs, p?.duration?.coerceAtLeast(0) ?: 0),
             currentPosition(),
             library.playbackSpeed,
             state,
@@ -5342,11 +5400,12 @@ class MainActivity : Activity() {
     private fun seek(direction: Int, repeat: Int) {
         val p = player ?: return
         if (!playbackReady) return
-        val duration = p.duration
+        val duration = relayEpisodePosition(relayBaseOffsetMs, p.duration)
         if (duration <= 0) return
         val step = if (repeat > 4) 30000 else 10000
+        val basePosition = pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
         pendingSeek =
-            ((pendingSeek ?: p.currentPosition) + direction * step).coerceIn(
+            (basePosition + direction * step).coerceIn(
                 0,
                 (duration - 500).coerceAtLeast(0),
             )
@@ -5583,8 +5642,8 @@ class MainActivity : Activity() {
                 data.series,
                 data.episodes[episodeIndex],
                 episodeIndex,
-                p.currentPosition.coerceAtLeast(0),
-                p.duration.coerceAtLeast(0),
+                relayEpisodePosition(relayBaseOffsetMs, p.currentPosition.coerceAtLeast(0)),
+                relayEpisodePosition(relayBaseOffsetMs, p.duration.coerceAtLeast(0)),
                 completed || p.playbackState == Player.STATE_ENDED,
                 System.currentTimeMillis(),
             )
@@ -5701,6 +5760,9 @@ class MainActivity : Activity() {
         main.removeCallbacks(hideHud)
         main.removeCallbacks(seekRunnable)
         pendingSeek = null
+        relayBaseOffsetMs = 0L
+        relayAnchorPending = false
+        relayAnchorTargetMs = 0L
         playerListener?.let { player?.removeListener(it) }
         playerListener = null
         video?.close()
