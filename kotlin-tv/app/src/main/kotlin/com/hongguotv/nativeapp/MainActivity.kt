@@ -3465,12 +3465,25 @@ class MainActivity : Activity() {
                                 ) {
                                     it == null || CodecCapabilities.supports(it)
                                 } ?: throw java.io.IOException("没有电视可播放的清晰度")
-                            opened.video.also { remote = it }
+                            val video = opened.video
+                            remote = video
+                            // 预取开头媒体数据，换集时直接命中内存前缀，不再等待首个网络分段。
+                            try {
+                                video.warm(PrefetchPolicy.WARM_BYTES)
+                            } catch (problem: Exception) {
+                                // 取消必须继续上抛；普通预热失败保留已准备的头与索引。
+                                RequestScope.ensureActive()
+                                android.util.Log.i(
+                                    "HongguoTV",
+                                    "Next episode media warm skipped: ${problem.javaClass.simpleName}",
+                                )
+                            }
+                            video
                         }
                     if (preparedNext.complete(ticket, key, prepared)) {
                         android.util.Log.i(
                             "HongguoTV",
-                            "Next episode header ready; handing media buffering to playback queue",
+                            "Next episode header ready warmedBytes=${prepared.cachedBytes(0)}; handing media buffering to playback queue",
                         )
                         main.post { queuePreparedEpisode(key) }
                     }
@@ -3516,6 +3529,9 @@ class MainActivity : Activity() {
                 next !in data.episodes.indices ||
                 key != "${data.episodes[next]}:${library.maxQuality}" ||
                 p.mediaItemCount != 1 ||
+                // 伴机播放期间不把直连下一集加入播放器队列，留给切集时由 playEpisode 接管。
+                relayRequestId != null ||
+                relaySessionId != null ||
                 p.currentMediaItem?.mediaId != data.episodes[episodeIndex]
         )
             return

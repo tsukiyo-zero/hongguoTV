@@ -240,6 +240,19 @@ class PlaybackQueueTest {
         }
 
     @Test
+    fun relayPlaybackDoesNotQueueDirectNextSource() =
+        fixture { activity, fake, library, _ ->
+            set(activity, "relaySessionId", "sid-relay")
+            set(activity, "relayRequestId", "sid-relay")
+            invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
+            assertEquals(listOf("101"), fake.items.map { it.mediaId })
+            assertNull(get(activity, "queuedNext"))
+            @Suppress("UNCHECKED_CAST")
+            val slot = get(activity, "preparedNext") as PreparedSlot<RemoteVideo>
+            assertTrue(slot.isFresh("102:${library.maxQuality}"))
+        }
+
+    @Test
     fun timerAndQualityMismatchPreventQueueing() = fixture { activity, fake, library, _ ->
         invoke(activity, "queuePreparedEpisode", "102:wrong-quality")
         assertEquals(1, fake.items.size)
