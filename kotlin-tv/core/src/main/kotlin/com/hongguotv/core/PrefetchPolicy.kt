@@ -8,6 +8,9 @@ object PrefetchPolicy {
     /** 伴机仍在转码时缩短预创建窗口，避免长时间两路 ffmpeg 争抢 CPU。 */
     const val RELAY_WINDOW_MS = 15_000L
 
+    /** 直连预取首次 speculative 失败后，留给末尾非 speculative 最终重试的窗口。 */
+    const val FINAL_RETRY_WINDOW_MS = 25_000L
+
     /** 当前伴机播放选择预创建窗口：会话已完成可提前，否则只在结尾前 15 秒启动。 */
     fun relayWindowMs(relayPlaying: Boolean, relayCompleted: Boolean): Long =
         if (!relayPlaying || relayCompleted) DEFAULT_WINDOW_MS else RELAY_WINDOW_MS

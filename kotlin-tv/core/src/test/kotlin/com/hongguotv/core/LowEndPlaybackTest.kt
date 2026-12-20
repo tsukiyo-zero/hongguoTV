@@ -142,6 +142,12 @@ class LowEndPlaybackTest {
     }
 
     @Test
+    fun finalRetryWindowStartsTwentyFiveSecondsBeforeEnd() {
+        assertTrue(PrefetchPolicy.nearEnd(155_000, 180_000, 1f, PrefetchPolicy.FINAL_RETRY_WINDOW_MS))
+        assertFalse(PrefetchPolicy.nearEnd(154_999, 180_000, 1f, PrefetchPolicy.FINAL_RETRY_WINDOW_MS))
+    }
+
+    @Test
     fun expiredPrefetchCanBeReplacedAfterLongPauseWithoutReturningOldResource() {
         var now = 0L
         class Resource : Closeable {

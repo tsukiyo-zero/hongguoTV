@@ -3576,23 +3576,25 @@ class MainActivity : Activity() {
         )
             return
         val relayNeeded = nextRelayKey == key
+        // 常规预取每集只保留首次 speculative 尝试；失败后等到末尾窗口再做一次
+        // non-speculative 重试（8 秒预算 + 身份轮换），避免短剧高频扫源触发空响应/限流。
         val finalRetry =
             !relayNeeded &&
-                prefetchAttempts >= 3 &&
+                prefetchAttempts >= 1 &&
                 !prefetchFinalAttemptDone &&
+                now - prefetchAttemptAt >= 5_000 &&
                 PrefetchPolicy.nearEnd(
                     p.currentPosition,
                     p.duration,
                     p.playbackParameters.speed,
-                    PrefetchPolicy.RELAY_WINDOW_MS,
+                    PrefetchPolicy.FINAL_RETRY_WINDOW_MS,
                 )
         val attemptsAllowed =
             if (relayNeeded) {
                 relayPrefetchAttempts < 3 &&
                     (relayPrefetchAttempts == 0 || now - relayPrefetchAttemptAt >= 10_000)
             } else {
-                (prefetchAttempts < 3 &&
-                    (prefetchAttempts == 0 || now - prefetchAttemptAt >= 15_000)) || finalRetry
+                prefetchAttempts == 0 || finalRetry
             }
         if (
             !attemptsAllowed ||
@@ -3608,7 +3610,13 @@ class MainActivity : Activity() {
         } else {
             prefetchAttemptAt = now
             prefetchAttempts++
-            if (finalRetry) prefetchFinalAttemptDone = true
+            if (finalRetry) {
+                prefetchFinalAttemptDone = true
+                android.util.Log.i(
+                    "HongguoTV",
+                    "Next episode final prefetch retry target=${episodeIndex + 2} nonSpeculative=true",
+                )
+            }
         }
         val ticket = preparedNext.begin(key)
         val relayTicket = nextRelaySlot.begin()
@@ -3637,7 +3645,8 @@ class MainActivity : Activity() {
                                             CodecCapabilities::supports,
                                             initialBytes = 32 * 1024,
                                             metadataAhead = metadataAhead,
-                                            speculative = true,
+                                            // 末尾最终重试改走非 speculative：8 秒预算并允许空响应身份轮换。
+                                            speculative = !finalRetry,
                                         ) {
                                             it == null || CodecCapabilities.supports(it)
                                         } ?: throw java.io.IOException("没有电视可播放的清晰度")
