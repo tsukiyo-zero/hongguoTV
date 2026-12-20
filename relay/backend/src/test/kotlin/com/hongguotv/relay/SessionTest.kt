@@ -435,11 +435,13 @@ class SessionTest {
             TestEntrySession(entry)
         })
         val entry = manager.createAsync("cancel01", "same")
+        // 先确认工作线程已进入 start（内部 sleep 模拟阻塞准备），否则线程调度较慢时
+        // 取消可能先于启动发生，导致“迟到启动被停止”路径没有执行而偶发超时。
+        eventually { started.get() == 1 }
         entry.attachCancel { closed.incrementAndGet() }
         entry.attachCancel { closed.incrementAndGet() }
         manager.stop(entry.id)
         eventually { closed.get() == 2 }
-        eventually { started.get() == 1 }
         Thread.sleep(250)
         assertEquals(SessionPhase.STOPPED, entry.phase)
         assertNull(manager.entry(entry.id))
