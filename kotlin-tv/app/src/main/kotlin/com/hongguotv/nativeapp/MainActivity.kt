@@ -3860,19 +3860,19 @@ class MainActivity : Activity() {
         return current
     }
 
+    private data class RelayTarget(
+        val host: String,
+        val client: RelayClient,
+        val newProtocol: Boolean,
+        val pick: Rendition,
+        val label: String,
+    )
+
     /**
-     * 解析伴机可转码档并起转码会话；失败抛 RelayException。
-     * 两级选档（core RelaySourcePicker）：bytevc2 最高档优先（现行 VVC 管道），否则
-     * streamLadder 最高档——接管「单档 1080P 竖屏 bytevc1」等硬解播不了的新供给形态。
-     * 伴机 /health caps 缺失（老伴机）视为仅 bytevc2，此时不发起会话以免必败。
-     * protocolVersion>=2 才使用预生成 ID、异步创建和状态轮询；老伴机保持同步 200 协议。
+     * 解析伴机地址、健康状态、能力与可转码档位；正式兜底与下一集预创建共用。
+     * 保留原有选档规则与用户可见文案，不修改当前播放会话状态。
      */
-    private fun relayOpen(
-        episodeId: String,
-        requestId: String,
-        reuse: ReusableRelayWait?,
-        ticket: Int,
-    ): RelayPlayback {
+    private fun relayTarget(episodeId: String): RelayTarget {
         val host = relayStore.host
         if (host.isBlank()) throw RelayException("伴机地址未配置，请在播放设置里填写")
         val client = RelayClient(relayHttp, host, relayStore.token)
@@ -3904,6 +3904,28 @@ class MainActivity : Activity() {
                     sourceH > 0 && sourceW > 0 -> append(" · 输出 $sourceW×$sourceH")
                 }
             }
+        return RelayTarget(host, client, newProtocol, pick, label)
+    }
+
+    /**
+     * 解析伴机可转码档并起转码会话；失败抛 RelayException。
+     * 两级选档（core RelaySourcePicker）：bytevc2 最高档优先（现行 VVC 管道），否则
+     * streamLadder 最高档——接管「单档 1080P 竖屏 bytevc1」等硬解播不了的新供给形态。
+     * 伴机 /health caps 缺失（老伴机）视为仅 bytevc2，此时不发起会话以免必败。
+     * protocolVersion>=2 才使用预生成 ID、异步创建和状态轮询；老伴机保持同步 200 协议。
+     */
+    private fun relayOpen(
+        episodeId: String,
+        requestId: String,
+        reuse: ReusableRelayWait?,
+        ticket: Int,
+    ): RelayPlayback {
+        val target = relayTarget(episodeId)
+        val host = target.host
+        val client = target.client
+        val newProtocol = target.newProtocol
+        val pick = target.pick
+        val label = target.label
         if (reuse != null) {
             if (!newProtocol)
                 throw RelayException("当前伴机不支持复用等待会话，请升级伴机后重试")
@@ -4005,6 +4027,14 @@ class MainActivity : Activity() {
         qualityLabel: String,
         ticket: Int,
         reusedSession: Boolean,
+        active: () -> Boolean = { isRelayRequestCurrent(requestId, sessionId) },
+        onWaiting: (String) -> Unit = { waitingText ->
+            main.post {
+                if (generation == ticket && isRelayRequestCurrent(requestId, sessionId)) {
+                    playbackText.text = waitingText
+                }
+            }
+        },
     ): RelayPlayback {
         val policy = RelayWaitPolicy()
         val waitStartedAt = android.os.SystemClock.elapsedRealtime()
@@ -4012,11 +4042,11 @@ class MainActivity : Activity() {
         var consecutiveNetworkErrors = 0
         while (true) {
             RequestScope.ensureActive()
-            if (!isRelayRequestCurrent(requestId, sessionId))
+            if (!active())
                 throw java.io.InterruptedIOException("伴机会话请求已取消")
             val result = client.sessionStatus(sessionId)
             RequestScope.ensureActive()
-            if (!isRelayRequestCurrent(requestId, sessionId))
+            if (!active())
                 throw java.io.InterruptedIOException("伴机会话请求已取消")
             val status = result.status
             if (status == null) {
@@ -4060,11 +4090,7 @@ class MainActivity : Activity() {
                     else -> Unit
                 }
                 val waitingText = relayWaitingText(status)
-                main.post {
-                    if (generation == ticket && isRelayRequestCurrent(requestId, sessionId)) {
-                        playbackText.text = waitingText
-                    }
-                }
+                onWaiting(waitingText)
             }
             val delayMs =
                 if (status == null) minOf(5_000L, 1_000L * consecutiveNetworkErrors) else 1_000L
