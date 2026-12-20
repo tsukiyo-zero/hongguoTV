@@ -148,4 +148,21 @@ class RelayPlaybackStateTest {
         assertTrue(shouldSuppressRelaySpeedWarning(prefetchActive = false, slotFresh = false, queuedRelay = true))
         assertFalse(shouldSuppressRelaySpeedWarning(prefetchActive = false, slotFresh = false, queuedRelay = false))
     }
+
+    @Test fun `手机扫码留空地址或令牌时沿用电视已有值`() {
+        assertEquals(
+            RelaySettingsInput("192.168.6.231:46521", "12345678"),
+            resolveRelaySettingsInput("", "", "192.168.6.231:46521", "12345678"),
+        )
+        assertEquals(
+            RelaySettingsInput("192.168.6.231:46521", "abcd1234"),
+            resolveRelaySettingsInput("  ", " abcd1234 ", "192.168.6.231:46521", "12345678"),
+        )
+        assertEquals(
+            RelaySettingsInput("192.168.6.100:46521", "12345678"),
+            resolveRelaySettingsInput(" 192.168.6.100 ", "", "192.168.6.231:46521", "12345678"),
+        )
+        assertNull(resolveRelaySettingsInput("", "12345678", "", ""))
+        assertNull(resolveRelaySettingsInput("bad host", "12345678", "192.168.6.231:46521", "12345678"))
+    }
 }

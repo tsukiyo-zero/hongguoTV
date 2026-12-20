@@ -153,6 +153,28 @@ internal fun shouldSuppressRelaySpeedWarning(
     queuedRelay: Boolean,
 ): Boolean = prefetchActive || slotFresh || queuedRelay
 
+/** 合并后的伴机设置输入：规范化地址与最终令牌。 */
+internal data class RelaySettingsInput(
+    val host: String,
+    val token: String,
+)
+
+/**
+ * 合并手机扫码输入与电视当前输入：手机留空字段沿用电视已有值，
+ * 返回 null 表示最终地址无效；令牌是否为空由调用方决定如何提示。
+ */
+internal fun resolveRelaySettingsInput(
+    phoneHost: String?,
+    phoneToken: String?,
+    tvHost: String,
+    tvToken: String,
+): RelaySettingsInput? {
+    val rawHost = phoneHost?.trim().takeUnless { it.isNullOrEmpty() } ?: tvHost.trim()
+    val host = RelayClient.normalizeHost(rawHost) ?: return null
+    val token = phoneToken?.trim().takeUnless { it.isNullOrEmpty() } ?: tvToken.trim()
+    return RelaySettingsInput(host, token)
+}
+
 /**
  * 伴机删除队列：失败时保留 endpoint+id，下一次播放或重试可再次删除。
  * execute 由 MainActivity 注入守护单线程池，测试则直接同步执行。

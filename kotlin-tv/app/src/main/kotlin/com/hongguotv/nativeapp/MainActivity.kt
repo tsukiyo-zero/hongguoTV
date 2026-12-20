@@ -5441,23 +5441,32 @@ class MainActivity : Activity() {
                 anchor,
                 inputTitle = "手机输入伴机地址",
                 pageTitle = "在电视上输入",
-                pagePrompt = "输入伴机的局域网地址与令牌（示例 192.168.1.100:46521）。",
-                inputPlaceholder = "伴机地址",
+                pagePrompt = "输入伴机的局域网地址与令牌；电视上已填写的项可留空（示例 192.168.1.100:46521）。",
+                inputPlaceholder =
+                    hostInput.text.toString().trim().takeIf { it.isNotEmpty() }
+                        ?.let { "留空沿用电视地址 $it" } ?: "伴机地址",
                 extraFieldLabel = "伴机令牌",
-                extraFieldPlaceholder = "8 位，伴机电脑启动日志可查",
+                extraFieldPlaceholder =
+                    if (tokenInput.text.toString().isNotBlank()) "留空沿用电视令牌"
+                    else "8 位，伴机电脑启动日志可查",
             ) { host, token ->
-                // 手机上留空的字段保持电视上原值（地址已配置时只需补令牌，反之亦然）。
-                val normalized = RelayClient.normalizeHost(host ?: hostInput.text.toString())
-                val trimmedToken = token?.trim().takeUnless { it.isNullOrEmpty() } ?: tokenInput.text.toString()
+                // 手机页留空字段沿用电视上已填内容：搜索到地址后只补令牌也能提交。
+                val resolved =
+                    resolveRelaySettingsInput(
+                        host,
+                        token,
+                        hostInput.text.toString(),
+                        tokenInput.text.toString(),
+                    )
                 when {
-                    normalized == null ->
+                    resolved == null ->
                         Toast.makeText(this@MainActivity, "无法确定伴机地址，请检查手机输入或地址栏", Toast.LENGTH_SHORT).show()
-                    trimmedToken.isBlank() ->
+                    resolved.token.isBlank() ->
                         Toast.makeText(this@MainActivity, "令牌不能为空（伴机电脑启动日志可查）", Toast.LENGTH_SHORT).show()
                     else -> {
-                        hostInput.setText(normalized)
-                        tokenInput.setText(trimmedToken)
-                        searchStatus.text = "已填入 $normalized"
+                        hostInput.setText(resolved.host)
+                        tokenInput.setText(resolved.token)
+                        searchStatus.text = "已填入 ${resolved.host}"
                     }
                 }
             }
