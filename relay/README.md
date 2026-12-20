@@ -45,7 +45,7 @@ scripts/build-relay-macos.sh
 
 ```sh
 export PATH="/path/to/wix314:$PATH"
-./kotlin-tv/gradlew -p relay -Prelay.jdk="$JAVA_HOME" -PrelayVersion=1.0.0 :relay:test :relay:jpackageCompanion
+./kotlin-tv/gradlew -p relay -Prelay.jdk="$JAVA_HOME" :relay:test :relay:jpackageCompanion
 # = GyanD ffmpeg 7.1.1 下载+sha256 校验 + fatJar + jpackage msi
 # 产物：relay/backend/build/jpackage/GuoyingRelay-<版本>.msi
 ```
@@ -87,7 +87,7 @@ export PATH="/path/to/wix314:$PATH"
 - 发现新版即后台下载到 `updates/`（状态目录下），size+sha256 双校验；完成后弹「立即升级／下次再说」
 - macOS 确认后自动替换应用并重启（退出 → 挂载 dmg → 覆盖 .app → 重启）；Windows 确认后启动 msi 安装向导（用户点两下完成）
 - 脚本失败或开发模式（非 .app 启动）时回退：在 Finder 展示已校验安装包 + 文字指引；「下次再说」下次启动重新提示
-- 发版配套：`python3 scripts/relay-update-manifest.py <版本> <dmg> <msi> > relay-update.json`（本地生成，`--verify` 可反向核对），人工将 dmg/msi/json 四件上传 relay-stable 覆盖更新
+- 发版配套：CI 发布 job 会用 `scripts/relay-update-manifest.py` 生成 `relay-update.json`，与 dmg/msi 一起覆盖上传 relay-stable；本地手动生成可用 `python3 scripts/relay-update-manifest.py <版本> <dmg> <msi> > relay-update.json`（`--verify` 可反向核对）
 - 已知限制：1.0.0 老伴机无检查更新能力，升级到 1.1.0 需手动一次；真实端到端自升级路径自 1.1.1 发版起生效
 
 ## 安全模型
