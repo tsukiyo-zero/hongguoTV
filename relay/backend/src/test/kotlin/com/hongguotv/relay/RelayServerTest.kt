@@ -97,6 +97,7 @@ class RelayServerTest {
             assertTrue(json.has("positionSec"))
             assertTrue("缺少 speed 字段：$json", json.has("speed"))
             assertTrue("缺少 failReason 字段：$json", json.has("failReason"))
+            assertTrue("缺少 startOffsetSec 字段：$json", json.has("startOffsetSec"))
             assertTrue("尚未 ready：$json", json.getBoolean("ready"))
         }
     }
@@ -184,7 +185,7 @@ class RelayServerTest {
             assertTrue("activeSessions 应至少为 1：$json", json.getInt("activeSessions") >= 1)
             assertEquals(0, json.getInt("queuedSessions"))
             assertEquals(2, json.getInt("sessionLimit"))
-            assertEquals(2, json.getInt("protocolVersion"))
+            assertEquals(3, json.getInt("protocolVersion"))
             assertTrue(json.has("caps"))
             assertFalse("不得再暴露全局唯一 session：$json", json.has("session"))
         }
@@ -315,6 +316,49 @@ class RelayServerTest {
         }
     }
 
+    @Test
+    fun `创建会话校验起始偏移并返回状态基准位置`() {
+        assertEquals(
+            400,
+            request("POST", "/session", createBody(sessionId = "bad-off1", async = true, offsetSec = -1.0)).status,
+        )
+        assertEquals(
+            400,
+            request(
+                "POST", "/session",
+                """{"url":"https://example.test/video.mp4","quality":"1080P","codec":"bytevc1","sessionId":"bad-off2","async":true,"offsetSec":"abc"}""",
+            ).status,
+        )
+        val created = request(
+            "POST", "/session",
+            createBody(sessionId = "offset01", async = true, offsetSec = 1.0),
+        )
+        assertEquals(created.body, 202, created.status)
+        eventually {
+            val status = request("GET", "/session/offset01")
+            assertEquals(status.body, 200, status.status)
+            val json = JSONObject(status.body)
+            assertTrue("缺少 startOffsetSec：$json", json.has("startOffsetSec"))
+            // 测试样本表只有单个 0 秒样本，偏移钳制后基准为 0。
+            assertEquals(0.0, json.getDouble("startOffsetSec"), 1e-9)
+        }
+    }
+
+    @Test
+    fun `HLS 播放列表注入起播提示且分段不受影响`() {
+        val created = request("POST", "/session", createBody())
+        assertEquals(created.body, 200, created.status)
+        val id = JSONObject(created.body).getString("sessionId")
+        eventually {
+            val playlist = request("GET", "/hls/$id/index.m3u8")
+            assertEquals(playlist.body, 200, playlist.status)
+            assertTrue(playlist.body.contains("#EXT-X-START:TIME-OFFSET=0.0"))
+        }
+        val segment = request("GET", "/hls/$id/seg00000.ts")
+        assertEquals(segment.body, 200, segment.status)
+        assertEquals("fake-segment", segment.body)
+    }
+
     /** 测试 ffmpeg 只写最小 HLS 产物，然后保持进程存活，确保 activeSessions 不会因快速结束而归零。 */
     private fun fakeFfmpeg(): File =
         File(temp.root, "fake-ffmpeg.sh").apply {
@@ -338,6 +382,7 @@ class RelayServerTest {
         url: String = "https://example.test/video.mp4",
         codec: String = "bytevc1",
         keyB64: String = "",
+        offsetSec: Double? = null,
     ): String {
         val json = JSONObject()
             .put("url", url)
@@ -346,6 +391,7 @@ class RelayServerTest {
             .put("codec", codec)
         if (sessionId != null) json.put("sessionId", sessionId)
         if (async != null) json.put("async", async)
+        if (offsetSec != null) json.put("offsetSec", offsetSec)
         return json.toString()
     }
 
