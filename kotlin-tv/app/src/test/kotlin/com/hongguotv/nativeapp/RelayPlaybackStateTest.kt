@@ -95,4 +95,17 @@ class RelayPlaybackStateTest {
         assertFalse(queue.hasPending("sid-1"))
         assertEquals(listOf("sid-1", "sid-1"), attempts)
     }
+
+    @Test fun `基准偏移换算与协议门控`() {
+        assertEquals(30_000L, relayBaseOffsetMsOf(30.0))
+        assertEquals(0L, relayBaseOffsetMsOf(Double.NaN))
+        assertEquals(0L, relayBaseOffsetMsOf(-1.0))
+        assertEquals(42_000L, relayEpisodePosition(30_000L, 12_000L))
+        assertEquals(12_000L, relayPlayerPosition(30_000L, 42_000L))
+        assertEquals(0L, relayPlayerPosition(30_000L, 10_000L))
+        assertEquals(2_000L, relayTargetPlayerPosition(28_000L, 30_000L))
+        assertTrue(relayShouldSendOffset(3, 1_000L))
+        assertFalse(relayShouldSendOffset(3, 0L))
+        assertFalse(relayShouldSendOffset(2, 1_000L))
+    }
 }

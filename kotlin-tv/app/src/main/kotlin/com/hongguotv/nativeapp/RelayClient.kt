@@ -13,7 +13,13 @@ import java.util.concurrent.TimeUnit
 internal class RelayException(message: String) : java.io.IOException(message)
 
 /** 一次伴机转码会话的接入信息：sessionId/hlsUrl + 用户可见的分辨率标签。 */
-internal data class RelayPlayback(val sessionId: String, val hlsUrl: String, val qualityLabel: String)
+internal data class RelayPlayback(
+    val sessionId: String,
+    val hlsUrl: String,
+    val qualityLabel: String,
+    /** 当前 HLS 时间轴 0 对应的集内毫秒；老伴机为 0。 */
+    val baseOffsetMs: Long = 0L,
+)
 
 /** 单会话状态查询结果；404/410/429 等 HTTP 错误码原样保留，网络失败为 0。 */
 internal data class RelayStatusResult(
@@ -116,6 +122,7 @@ internal class RelayClient(
             totalBytes = optDouble("totalBytes", 0.0).toLong(),
             speed = optDouble("speed", Double.NaN),
             failReason = optNonBlankString("failReason"),
+            startOffsetSec = optDouble("startOffsetSec", 0.0),
         )
 
     /** GET /health：null = 不可达。 */
@@ -134,12 +141,14 @@ internal class RelayClient(
         codec: String,
         sessionId: String? = null,
         async: Boolean = false,
+        offsetSec: Double? = null,
     ): RelayCreateResult {
         val payload = JSONObject().put("url", videoUrl).put("quality", quality).put("codec", codec)
         if (keyB64 != null) payload.put("keyB64", keyB64)
         // 老伴机不识别新字段时保持原请求形态；显式 async=false 也不发送该字段。
         if (!sessionId.isNullOrBlank()) payload.put("sessionId", sessionId)
         if (async) payload.put("async", true)
+        if (offsetSec != null) payload.put("offsetSec", offsetSec)
         val longCall = http.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
 
         return try {
