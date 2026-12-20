@@ -123,6 +123,25 @@ class LowEndPlaybackTest {
     }
 
     @Test
+    fun relayPrefetchWindowIsShortUntilCurrentTranscodeCompletes() {
+        assertEquals(60_000L, PrefetchPolicy.relayWindowMs(relayPlaying = false, relayCompleted = false))
+        assertEquals(60_000L, PrefetchPolicy.relayWindowMs(relayPlaying = false, relayCompleted = true))
+        assertEquals(15_000L, PrefetchPolicy.relayWindowMs(relayPlaying = true, relayCompleted = false))
+        assertEquals(60_000L, PrefetchPolicy.relayWindowMs(relayPlaying = true, relayCompleted = true))
+    }
+
+    @Test
+    fun relayWindowBoundariesRespectSpeedAndShortEpisodes() {
+        assertTrue(PrefetchPolicy.nearEnd(170_000, 180_000, 1f, PrefetchPolicy.RELAY_WINDOW_MS))
+        assertFalse(PrefetchPolicy.nearEnd(164_000, 180_000, 1f, PrefetchPolicy.RELAY_WINDOW_MS))
+        assertTrue(PrefetchPolicy.nearEnd(150_000, 180_000, 2f, PrefetchPolicy.RELAY_WINDOW_MS))
+        assertFalse(PrefetchPolicy.nearEnd(149_999, 180_000, 2f, PrefetchPolicy.RELAY_WINDOW_MS))
+        assertTrue(PrefetchPolicy.canStart(170_000, 180_000, 1f, 1500, 5000, PrefetchPolicy.RELAY_WINDOW_MS))
+        assertFalse(PrefetchPolicy.canStart(164_000, 180_000, 1f, 1500, 5000, PrefetchPolicy.RELAY_WINDOW_MS))
+        assertFalse(PrefetchPolicy.nearEnd(170_000, 180_000, 1f, 0L))
+    }
+
+    @Test
     fun expiredPrefetchCanBeReplacedAfterLongPauseWithoutReturningOldResource() {
         var now = 0L
         class Resource : Closeable {
