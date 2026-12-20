@@ -62,6 +62,12 @@ class MainActivity : Activity() {
     private val networkCleanup = Executors.newSingleThreadExecutor()
     private val prefetchWorker = Executors.newSingleThreadExecutor()
     private var prefetchHttp: okhttp3.OkHttpClient? = null
+    // 下一集伴机预创建槽：与当前播放会话隔离，避免自动连播等待新会话创建。
+    private val nextRelaySlot =
+        NextRelaySlot({ android.os.SystemClock.elapsedRealtime() })
+    @Volatile private var nextRelayKey = ""
+    private var relayPrefetchAttempts = 0
+    private var relayPrefetchAttemptAt = 0L
     private var playbackHttp: okhttp3.OkHttpClient? = null
 
     // 伴机兜底（bytevc2 锁定集）：会话与尝试标记随每次 playEpisode 重置。
@@ -3057,6 +3063,9 @@ class MainActivity : Activity() {
         player?.playWhenReady = requestedAutoplay
         prefetchAttempts = 0
         prefetchAttemptAt = 0
+        nextRelayKey = ""
+        relayPrefetchAttempts = 0
+        relayPrefetchAttemptAt = 0
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (!reuse) {
             root.removeAllViews()
@@ -3388,6 +3397,7 @@ class MainActivity : Activity() {
 
     private fun cancelPrefetchState(keepPrepared: Boolean) {
         clearQueuedEpisode()
+        stopNextRelayEntry(nextRelaySlot.clear())
         prefetchScope?.cancel()
         prefetchScope = null
         if (!keepPrepared) preparedNext.clear()
@@ -3401,6 +3411,8 @@ class MainActivity : Activity() {
     private fun maybePrefetch() {
         val p = player ?: return
         val data = detail ?: return
+        // 清理过期的下一集伴机预创建会话，避免占用伴机名额。
+        stopNextRelayEntry(nextRelaySlot.takeExpired())
         if (
             !foreground ||
                 !p.isPlaying ||
@@ -3416,7 +3428,12 @@ class MainActivity : Activity() {
         val metadataAhead = data.episodes.drop(episodeIndex + 2).take(2)
         val quality = library.maxQuality
         val key = "$id:$quality"
-        if (preparedNext.isFresh(key) || prefetchJob?.isDone == false) return
+        if (
+            preparedNext.isFresh(key) ||
+                nextRelaySlot.peekFresh(id, quality) != null ||
+                prefetchJob?.isDone == false
+        )
+            return
         val now = android.os.SystemClock.elapsedRealtime()
         if (
             readySince == 0L ||
@@ -3429,18 +3446,34 @@ class MainActivity : Activity() {
                 )
         )
             return
+        val relayNeeded = nextRelayKey == key
+        val attemptsAllowed =
+            if (relayNeeded) {
+                relayPrefetchAttempts < 3 &&
+                    (relayPrefetchAttempts == 0 || now - relayPrefetchAttemptAt >= 10_000)
+            } else {
+                prefetchAttempts < 3 &&
+                    (prefetchAttempts == 0 || now - prefetchAttemptAt >= 15_000)
+            }
         if (
-            prefetchAttempts >= 3 ||
-                (prefetchAttempts > 0 && now - prefetchAttemptAt < 15_000) ||
+            !attemptsAllowed ||
                 connectivity.isActiveNetworkMetered ||
                 !networkAvailable()
         )
             return
         cancelPrefetch()
         prefetchedFor = key
-        prefetchAttemptAt = now
-        prefetchAttempts++
+        if (relayNeeded) {
+            relayPrefetchAttempts++
+            relayPrefetchAttemptAt = now
+        } else {
+            prefetchAttemptAt = now
+            prefetchAttempts++
+        }
         val ticket = preparedNext.begin(key)
+        val relayTicket = nextRelaySlot.begin()
+        stopNextRelayEntry(relayTicket.second)
+        val relayRequestId = newRelaySessionId()
         val http = newPrefetchTransport()
         prefetchHttp = http
         val scope = RequestScope()
@@ -3448,44 +3481,68 @@ class MainActivity : Activity() {
         prefetchJob =
             prefetchWorker.submit {
                 var remote: RemoteVideo? = null
+                var directHandled = false
                 try {
-                    val prepared =
-                        scope.run {
-                            val opened =
-                                // 播放地址复用当前 Repository 的设备身份和会话；仅视频传输独立取消。
-                                openStream(
-                                    http,
-                                    repository,
-                                    id,
-                                    quality,
-                                    CodecCapabilities::supports,
-                                    initialBytes = 32 * 1024,
-                                    metadataAhead = metadataAhead,
-                                    speculative = true,
-                                ) {
-                                    it == null || CodecCapabilities.supports(it)
-                                } ?: throw java.io.IOException("没有电视可播放的清晰度")
-                            val video = opened.video
-                            remote = video
-                            // 预取开头媒体数据，换集时直接命中内存前缀，不再等待首个网络分段。
-                            try {
-                                video.warm(PrefetchPolicy.WARM_BYTES)
-                            } catch (problem: Exception) {
-                                // 取消必须继续上抛；普通预热失败保留已准备的头与索引。
-                                RequestScope.ensureActive()
+                    if (!relayNeeded) {
+                        try {
+                            val video =
+                                scope.run {
+                                    val opened =
+                                        // 播放地址复用当前 Repository 的设备身份和会话；仅视频传输独立取消。
+                                        openStream(
+                                            http,
+                                            repository,
+                                            id,
+                                            quality,
+                                            CodecCapabilities::supports,
+                                            initialBytes = 32 * 1024,
+                                            metadataAhead = metadataAhead,
+                                            speculative = true,
+                                        ) {
+                                            it == null || CodecCapabilities.supports(it)
+                                        } ?: throw java.io.IOException("没有电视可播放的清晰度")
+                                    val openedVideo = opened.video
+                                    remote = openedVideo
+                                    // 预取开头媒体数据，换集时直接命中内存前缀，不再等待首个网络分段。
+                                    try {
+                                        openedVideo.warm(PrefetchPolicy.WARM_BYTES)
+                                    } catch (problem: Exception) {
+                                        // 取消必须继续上抛；普通预热失败保留已准备的头与索引。
+                                        RequestScope.ensureActive()
+                                        android.util.Log.i(
+                                            "HongguoTV",
+                                            "Next episode media warm skipped: ${problem.javaClass.simpleName}",
+                                        )
+                                    }
+                                    openedVideo
+                                }
+                            if (preparedNext.complete(ticket, key, video)) {
                                 android.util.Log.i(
                                     "HongguoTV",
-                                    "Next episode media warm skipped: ${problem.javaClass.simpleName}",
+                                    "Next episode header ready warmedBytes=${video.cachedBytes(0)}; handing media buffering to playback queue",
                                 )
+                                main.post { queuePreparedEpisode(key) }
                             }
-                            video
+                            directHandled = true
+                        } catch (problem: NoPlayableQualityException) {
+                            RequestScope.ensureActive()
+                            if (!relayStore.enabled) throw problem
+                            // 下一集只能走伴机：记住该集并立即开始预创建会话，不等下一次轮询。
+                            nextRelayKey = key
+                            relayPrefetchAttempts = 1
+                            relayPrefetchAttemptAt = android.os.SystemClock.elapsedRealtime()
+                            android.util.Log.i(
+                                "HongguoTV",
+                                "Next episode direct unavailable; preparing relay session",
+                            )
                         }
-                    if (preparedNext.complete(ticket, key, prepared)) {
+                    }
+                    if (!directHandled && relayStore.enabled) {
+                        val relay = relayPrecreate(id, quality, relayRequestId, relayTicket.first, scope)
                         android.util.Log.i(
                             "HongguoTV",
-                            "Next episode header ready warmedBytes=${prepared.cachedBytes(0)}; handing media buffering to playback queue",
+                            "Next relay session episode=${relay.episodeId} state=${relay.state} quality=${relay.qualityLabel}",
                         )
-                        main.post { queuePreparedEpisode(key) }
                     }
                 } catch (problem: Exception) {
                     remote?.close()
@@ -3609,6 +3666,9 @@ class MainActivity : Activity() {
         readySince = android.os.SystemClock.elapsedRealtime()
         prefetchAttempts = 0
         prefetchAttemptAt = 0
+        nextRelayKey = ""
+        relayPrefetchAttempts = 0
+        relayPrefetchAttemptAt = 0
         cancelRecovery()
         recovery.reset()
         playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
@@ -3905,6 +3965,159 @@ class MainActivity : Activity() {
                 }
             }
         return RelayTarget(host, client, newProtocol, pick, label)
+    }
+
+    /**
+     * 在后台为下一集创建伴机会话并等待就绪；不修改当前播放的 relayRequestId/relaySessionId。
+     * 会话创建成功后立即写入下一集槽的 PREPARING 状态，等待超时保留供换集时复用；
+     * 失败时清理本任务仍持有的会话并抛出异常。
+     */
+    private fun relayPrecreate(
+        episodeId: String,
+        maxQuality: Int,
+        requestId: String,
+        ticket: Long,
+        scope: RequestScope,
+    ): NextRelaySession =
+        scope.run {
+            val target = relayTarget(episodeId)
+            val keyB64 =
+                target.pick.key?.let {
+                    android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP)
+                }
+            RequestScope.ensureActive()
+            val created =
+                target.client.createSession(
+                    target.pick.url,
+                    keyB64,
+                    if (target.pick.quality > 0) "${target.pick.quality}P" else "自动",
+                    target.pick.codec,
+                    sessionId = if (target.newProtocol) requestId else null,
+                    async = target.newProtocol,
+                )
+            // 创建成功后先登记/停止迟到会话，再处理取消，避免已创建的会话泄漏。
+            if (created.code == 401) {
+                throw RelaySessionRejectedException(
+                    created.error ?: "伴机令牌不匹配，请在播放设置核对令牌",
+                )
+            }
+            if (created.code == 409) {
+                throw RelaySessionRejectedException(
+                    if (!target.newProtocol) "当前伴机仅支持单会话，请升级伴机"
+                    else "伴机会话创建冲突：${created.error ?: "会话 ID 已被占用"}",
+                )
+            }
+            if (created.code == 429) {
+                throw RelaySessionRejectedException("伴机等待队列已满，请稍后重试")
+            }
+            if (created.code == 404 || created.code == 410) {
+                throw RelaySessionRejectedException("伴机会话已失效，请重新重试")
+            }
+            if (created.code != 200 && created.code != 202) {
+                val detail = created.error?.takeIf(String::isNotBlank)?.let { "：$it" }.orEmpty()
+                throw RelayException("伴机会话创建失败（HTTP ${created.code}）$detail")
+            }
+            val sessionId = created.sessionId ?: throw RelayException("伴机会话响应缺少 sessionId")
+            val hlsUrl = created.hlsUrl ?: throw RelayException("伴机会话响应缺少 hlsUrl")
+            val preparing =
+                NextRelaySession(
+                    episodeId = episodeId,
+                    maxQuality = maxQuality,
+                    requestId = requestId,
+                    sessionId = sessionId,
+                    host = target.host,
+                    hlsUrl = hlsUrl,
+                    qualityLabel = target.label,
+                    state = NextRelayState.PREPARING,
+                    createdAtMs = android.os.SystemClock.elapsedRealtime(),
+                )
+            val stored = nextRelaySlot.store(ticket, preparing)
+            stored.displaced?.let(::stopNextRelayEntry)
+            if (!stored.stored) {
+                // 槽已取消或替换：迟到会话必须停止，不能再被播放器接管。
+                enqueueRelayStop(target.host, sessionId)
+                throw java.io.InterruptedIOException("下一集伴机预创建已取消")
+            }
+            if (created.code == 200 && !target.newProtocol) {
+                // 老伴机同步创建即就绪；未预生成 ID 时以服务端返回的实际 ID 为准。
+                val ready = preparing.copy(state = NextRelayState.READY)
+                val readyStore = nextRelaySlot.store(ticket, ready)
+                readyStore.displaced?.let(::stopNextRelayEntry)
+                if (!readyStore.stored) {
+                    enqueueRelayStop(target.host, sessionId)
+                    throw java.io.InterruptedIOException("下一集伴机预创建已取消")
+                }
+                return@run ready
+            }
+            try {
+                awaitRelayReady(
+                    target.client,
+                    requestId,
+                    sessionId,
+                    hlsUrl,
+                    target.label,
+                    generation,
+                    reusedSession = false,
+                    active = { nextRelaySlot.holds(ticket, sessionId) },
+                    onWaiting = {},
+                )
+            } catch (timeout: RelayWaitTimeoutException) {
+                // 等待超时不是失败：保留 PREPARING 会话，换集时继续等待。
+                android.util.Log.i(
+                    "HongguoTV",
+                    "Next relay still preparing episode=$episodeId; keeping session",
+                )
+                return@run preparing
+            } catch (problem: Exception) {
+                // 只有槽仍归本任务时才清理；被主线程接管或已清理时不能重复删除。
+                val owned = nextRelaySlot.removeIfHolds(ticket, sessionId)
+                if (owned != null &&
+                    problem !is RelaySessionInvalidatedException &&
+                    problem !is RelaySessionRejectedException
+                ) {
+                    enqueueRelayStop(target.host, sessionId)
+                }
+                throw problem
+            }
+            val ready = preparing.copy(state = NextRelayState.READY)
+            if (!nextRelaySlot.upgradeReady(ticket, ready)) {
+                // 等待期间已被切集接管或清理，本任务不再触碰会话。
+                throw java.io.InterruptedIOException("下一集伴机会话已被接管")
+            }
+            probeNextRelaySource(hlsUrl)
+            ready
+        }
+
+    /** 下一集伴机源就绪后尽力预读播放列表与首个分段；失败只记录日志，不影响接管。 */
+    private fun probeNextRelaySource(hlsUrl: String) {
+        val token = relayStore.token
+        fun fetch(url: String, readBody: (okhttp3.ResponseBody?) -> Unit) {
+            val builder = okhttp3.Request.Builder().url(url)
+            if (token.isNotBlank()) builder.header("X-Relay-Token", token)
+            relayHttp.newCall(builder.build()).execute().use { response ->
+                if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code}")
+                readBody(response.body)
+            }
+        }
+        try {
+            var playlist = ""
+            fetch(hlsUrl) { body -> playlist = body?.string().orEmpty() }
+            val segment =
+                playlist
+                    .lineSequence()
+                    .map { it.trim() }
+                    .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                    ?: throw java.io.IOException("播放列表暂无分段")
+            val segmentUrl = java.net.URI(hlsUrl).resolve(segment).toString()
+            fetch(segmentUrl) { body ->
+                body?.byteStream()?.use { stream -> stream.read(ByteArray(4096)) }
+            }
+        } catch (problem: Exception) {
+            android.util.Log.i(
+                "HongguoTV",
+                "Next relay probe skipped: ${problem.javaClass.simpleName}",
+            )
+        }
     }
 
     /**
@@ -4303,6 +4516,12 @@ class MainActivity : Activity() {
         relayReuseForFailure = null
         reusableRelayWait = null
         relayStopAsync()
+    }
+
+    /** 停止并丢弃下一集预创建槽中的会话；无会话或空 ID 时忽略。 */
+    private fun stopNextRelayEntry(entry: NextRelaySession?) {
+        if (entry == null) return
+        enqueueRelayStop(entry.host, entry.sessionId)
     }
 
     /** 将指定 endpoint+id 放入可靠删除队列；失败记录由队列保留并可在下次播放时重试。 */
