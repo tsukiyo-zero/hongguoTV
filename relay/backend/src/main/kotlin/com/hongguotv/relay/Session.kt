@@ -156,7 +156,7 @@ class Session(
                     "-map", "0:v:0", "-map", "0:a:0?",
                     *geometryArgs.toTypedArray(),
                     "-c:v", encoder, "-b:v", bitrate, "-g", "50",
-                    "-c:a", "aac", "-b:a", "160k",
+                    *AUDIO_ARGS,
                     "-progress", progressFile.toString(),
                     "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
                     "-hls_playlist_type", "event",
@@ -175,7 +175,7 @@ class Session(
                     "-map", "0:v", "-map", "1:a",
                     *geometryArgs.toTypedArray(),
                     "-c:v", encoder, "-b:v", bitrate, "-g", "50",
-                    "-c:a", "copy",
+                    *AUDIO_ARGS,
                     "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
                     "-hls_playlist_type", "event",
                     "-hls_segment_filename", workDir.resolve("seg%05d.ts").toString(),
@@ -402,6 +402,13 @@ class Session(
 
         /** 整文件缓存上限：短剧全集普遍 8–30MB，512MB 已远超正常形态，防异常大文件塞满磁盘。 */
         const val MAX_INPUT_BYTES: Long = 512L * (1 shl 20)
+
+        /** 统一音频输出：标准 AAC-LC 双声道 48kHz，避免原始 HE-AAC/SBR 或多声道触发电视软件解码器缺陷。 */
+        private val AUDIO_ARGS =
+            arrayOf(
+                "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-ar", "48000",
+                "-profile:a", "aac_low", "-aac_pns", "0",
+            )
 
         /** ffmpeg -progress 产物中的已转码时长（微秒）。 */
         private val OUT_TIME = Regex("out_time_us=(\\d+)")

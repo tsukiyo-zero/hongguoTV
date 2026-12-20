@@ -177,6 +177,12 @@ class SessionTest {
         assertTrue(args.contains("-f vvc"))
         assertTrue(args.contains("libx264"))
         assertTrue(args.contains("pipe:0"))
+        assertTrue(args.contains("-c:a aac"))
+        assertTrue(args.contains("-ac 2"))
+        assertTrue(args.contains("-ar 48000"))
+        assertTrue(args.contains("-profile:a aac_low"))
+        assertTrue(args.contains("-aac_pns 0"))
+        assertFalse(args.contains("-c:a copy"))
         assertEquals(1, File(temp.root, "args-fast.log").readLines().size / 2) // pid+args 成对
     }
 
@@ -200,6 +206,12 @@ class SessionTest {
         val args = File(temp.root, "args-fast.log").readText()
         assertTrue(args.contains("-vf scale=720:1280"))
         assertTrue(args.contains("-b:v 5M"))
+        assertTrue(args.contains("-c:a aac"))
+        assertTrue(args.contains("-ac 2"))
+        assertTrue(args.contains("-ar 48000"))
+        assertTrue(args.contains("-profile:a aac_low"))
+        assertTrue(args.contains("-aac_pns 0"))
+        assertFalse(args.contains("-c:a copy"))
         assertFalse(args.contains("8M"))
         target.stop()
     }
