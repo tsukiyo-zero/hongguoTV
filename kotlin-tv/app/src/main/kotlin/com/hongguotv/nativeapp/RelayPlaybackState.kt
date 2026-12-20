@@ -24,6 +24,8 @@ internal data class RelaySessionStatus(
     val totalBytes: Long,
     val speed: Double,
     val failReason: String?,
+    /** 当前 HLS 时间轴 0 对应的集内起始秒；老伴机缺失时按 0。 */
+    val startOffsetSec: Double = 0.0,
 )
 
 /** 创建会话的结构化结果；调用方必须按 code 区分容量、冲突和老伴机。 */
@@ -94,6 +96,27 @@ internal fun shouldDiscardReusableWait(code: Int, status: RelaySessionStatus?): 
 /** 转码速度低于当前倍速并连续采样两次才提示；速度至少 1.0x，避免启动噪声。 */
 internal fun relaySpeedWarning(speed: Float, playbackSpeed: Float, consecutiveLow: Int): Boolean =
     speed >= 1.0f && speed < playbackSpeed * 0.9f && consecutiveLow >= 1
+
+/** 伴机状态里的起始秒换算为 HLS 时间轴 0 对应的集内毫秒；非法值按 0。 */
+internal fun relayBaseOffsetMsOf(startOffsetSec: Double): Long =
+    if (!startOffsetSec.isFinite() || startOffsetSec <= 0.0) 0L
+    else (startOffsetSec * 1000.0).toLong()
+
+/** 播放器 HLS 时间轴位置换算为集内绝对位置。 */
+internal fun relayEpisodePosition(baseOffsetMs: Long, playerPositionMs: Long): Long =
+    baseOffsetMs.coerceAtLeast(0L) + playerPositionMs.coerceAtLeast(0L)
+
+/** 集内绝对位置换算为当前伴机播放器的 HLS 时间轴位置，不早于 0。 */
+internal fun relayPlayerPosition(baseOffsetMs: Long, episodePositionMs: Long): Long =
+    (episodePositionMs - baseOffsetMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+
+/** 起播锚定的目标相对位置：把请求的集内位置换算到当前会话的 HLS 时间轴。 */
+internal fun relayTargetPlayerPosition(baseOffsetMs: Long, requestedEpisodeMs: Long): Long =
+    relayPlayerPosition(baseOffsetMs, requestedEpisodeMs)
+
+/** 仅 protocolVersion>=3 且目标位置大于 0 时发送 offsetSec，老伴机保持原请求形态。 */
+internal fun relayShouldSendOffset(protocolVersion: Int, positionMs: Long): Boolean =
+    protocolVersion >= 3 && positionMs > 0L
 
 /**
  * 伴机删除队列：失败时保留 endpoint+id，下一次播放或重试可再次删除。

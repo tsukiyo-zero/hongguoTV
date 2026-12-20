@@ -77,6 +77,7 @@ export PATH="/path/to/wix314:$PATH"
 - 多路同时准备或转码会增加 CPU、内存、网络和磁盘占用；bytevc1 文件模式还会缓存整集，请按电脑性能使用
 - 旧 TV 不传 `sessionId`/`async` 时仍使用同步创建：有空闲活跃名额时，准备及首个 ffmpeg 启动完成后返回 200；没有名额直接返回 429，不进入无法按 ID 取消的异步队列。旧 TV 不支持新协议的状态轮询、创建中取消和单会话速度提示
 - 新 TV 仅在 `/health protocolVersion>=2` 时启用预生成 ID、202 和轮询；遇到老伴机仍接受同步 200。老伴机返回 409 时只提示升级，不会自动 DELETE 其占用会话
+- 协议 v3 起，TV 续播/重试时可在创建请求携带 `offsetSec`，伴机直接从目标关键帧附近开始转码，并通过 `startOffsetSec` 告知实际起点；播放列表响应注入 `#EXT-X-START:TIME-OFFSET=0.0`，避免 TV 加载等待期间伴机提前转码导致起播跳秒。旧 TV 与老伴机保持原协议形态
 - 当前源码已实现上述多会话、异步协议及停止重试逻辑，并有相应单元与 REST 自动化测试；**尚未完成两台真实 TV/设备同时播放、连续切集/退出及 Mac/Windows 资源占用的人工真机验收**
 
 ## 自动升级
@@ -98,12 +99,12 @@ export PATH="/path/to/wix314:$PATH"
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/health` | 返回 `ok`、`version`、`encoder`、`ffmpegOk`、`caps`，以及 `activeSessions`、`queuedSessions`、`sessionLimit`（默认 2）、`protocolVersion=2`。**不再返回全局唯一的 `session` 摘要**；`activeSessions` 含准备、启动和运行中的会话，`queuedSessions` 为 FIFO 等待数 |
-| POST | `/session` | 原有 body 为 `url`/`keyB64`/`quality`/`codec`（codec 缺省按 bytevc2）；新 TV 另传预生成的 `sessionId`（8–64 位字母、数字或连字符）和 `async=true`。异步受理后返回 **202**、`sessionId`、绝对 `hlsUrl`、当前 `state` 与 `queuePosition`；同 ID、同内容指纹的重复 POST 幂等，不同内容复用 ID 返回 **409**，取消墓碑期内迟到创建返回 **410**，队列满或参数/能力检查失败分别返回 **429**/**400**。旧 TV 不传新字段时由伴机生成 ID 并保持同步 **200**；无空闲活跃名额时直接 **429**，不进入排队 |
-| GET | `/session/{id}` | 查询本路 `state`、`ready`、`queuePosition`、`preparedBytes`、`totalBytes`、`positionSec`、`speed`、`failReason` 和 `sessionId`。`ready=true` 要求 `index.m3u8` 与至少一个 `seg*.ts` 均已存在；未知或已彻底清理的 ID 返回 **404**，取消墓碑返回 **410**。查询会刷新该会话的访问时间，`failReason` 已去除密钥和完整 URL 签名 |
+| GET | `/health` | 返回 `ok`、`version`、`encoder`、`ffmpegOk`、`caps`，以及 `activeSessions`、`queuedSessions`、`sessionLimit`（默认 2）、`protocolVersion=3`。**不再返回全局唯一的 `session` 摘要**；`activeSessions` 含准备、启动和运行中的会话，`queuedSessions` 为 FIFO 等待数 |
+| POST | `/session` | 原有 body 为 `url`/`keyB64`/`quality`/`codec`（codec 缺省按 bytevc2）；新 TV 另传预生成的 `sessionId`（8–64 位字母、数字或连字符）和 `async=true`，协议 v3 起可传可选 `offsetSec`（Double，缺省 0，必须为有限数且 ≥ 0；会话从该偏移开始转码，HLS 时间轴从 0 重新计时）。异步受理后返回 **202**、`sessionId`、绝对 `hlsUrl`、当前 `state` 与 `queuePosition`；同 ID、同内容指纹的重复 POST 幂等，不同内容复用 ID 返回 **409**，取消墓碑期内迟到创建返回 **410**，队列满或参数/能力检查失败分别返回 **429**/**400**。旧 TV 不传新字段时由伴机生成 ID 并保持同步 **200**；无空闲活跃名额时直接 **429**，不进入排队 |
+| GET | `/session/{id}` | 查询本路 `state`、`ready`、`queuePosition`、`preparedBytes`、`totalBytes`、`positionSec`、`startOffsetSec`、`speed`、`failReason` 和 `sessionId`；`startOffsetSec` 为实际吸附后的起始秒，对应 HLS 时间轴 0 的集内位置。`ready=true` 要求 `index.m3u8` 与至少一个 `seg*.ts` 均已存在；未知或已彻底清理的 ID 返回 **404**，取消墓碑返回 **410**。查询会刷新该会话的访问时间，`failReason` 已去除密钥和完整 URL 签名 |
 | POST | `/session/{id}/seek` | body 传 `offsetSec`，按新偏移重启**已准备完成**的本路转码并刷新访问时间；未准备完成或已停止返回 **409**，未知 ID 返回 **404**，取消墓碑返回 **410** |
 | DELETE | `/session/{id}` | 停止并清理指定 ID；对新 TV 异步会话可覆盖排队、创建中、准备中和运行中状态，不影响其他会话。重复删除及未知 ID 均幂等返回 **200**。取消墓碑保留 5 分钟，期间同 ID 的迟到创建/查询返回 **410** |
-| GET | `/hls/{id}/index.m3u8` 及分段 | 按 ID 查找对应会话的播放列表与转码输出；成功读取后只刷新该会话的访问时间，不影响其他会话 |
+| GET | `/hls/{id}/index.m3u8` 及分段 | 按 ID 查找对应会话的播放列表与转码输出；成功读取后只刷新该会话的访问时间，不影响其他会话。返回 `.m3u8` 时在 `#EXTM3U` 行后注入 `#EXT-X-START:TIME-OFFSET=0.0`，让播放器默认从播放列表起点起播，TS 分段字节保持原样 |
 | GET | `/a/{id}/audio.mp4` | 指定会话的解密后音频轨（VVC 管道 ffmpeg 第二输入；文件模式不使用），支持 Range 并刷新该会话访问时间 |
 
 会话可能处于 `QUEUED`、`PREPARING`、`STARTING`、`RUNNING`，以及 `COMPLETED`、`FAILED`、`STOPPED`。活跃会话结束、失败或删除后按 FIFO 启动下一个排队项；`COMPLETED`/`FAILED` 会释放活跃名额，但状态和已有 HLS 保留到 DELETE 或空闲回收。`GET /health`、`GET /session/{id}`、HLS 和音频读取不需要变更令牌；创建、seek、DELETE 等会话变更接口仍需 `X-Relay-Token`。
