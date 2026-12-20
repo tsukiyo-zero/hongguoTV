@@ -7,6 +7,7 @@
 ## 未发布
 
 - 协议 v3：`POST /session` 支持可选 `offsetSec` 起始偏移，`GET /session/{id}` 返回 `startOffsetSec`；HLS 播放列表响应注入 `#EXT-X-START:TIME-OFFSET=0.0`，避免 TV 加载期间伴机提前转码导致起播跳秒。
+- 音频统一重编码为标准 AAC-LC 双声道 48kHz（关闭 PNS），file 与 VVC 管道模式都不再透传原始音频，避免原始 HE-AAC/SBR 或多声道触发电视软件 AAC 解码器兼容问题。
 
 ## 1.1.6（2026-12-09）
 
