@@ -216,7 +216,7 @@ class PlaybackQueueTest {
             val timer = get(activity, "sleepTimer") as SleepTimer
             timer.afterEpisodes(3)
             invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
-            invoke(activity, "playEpisode", 1, 0L, true, false, false, false)
+            invoke(activity, "playEpisode", 1, 0L, true, false, false, false, false)
             assertTrue(fake.calls.contains("seekToNextMediaItem"))
             assertEquals(true, invoke(activity, "advanceQueuedEpisode", 12000L, false))
             assertEquals(3, timer.episodesLeft)
@@ -240,16 +240,17 @@ class PlaybackQueueTest {
         }
 
     @Test
-    fun relayPlaybackDoesNotQueueDirectNextSource() =
+    fun relayPlaybackCanQueueDirectNextSource() =
         fixture { activity, fake, library, _ ->
             set(activity, "relaySessionId", "sid-relay")
             set(activity, "relayRequestId", "sid-relay")
             invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
-            assertEquals(listOf("101"), fake.items.map { it.mediaId })
-            assertNull(get(activity, "queuedNext"))
+            assertEquals(listOf("101", "102"), fake.items.map { it.mediaId })
+            assertNotNull(get(activity, "queuedNext"))
+            assertTrue(fake.calls.contains("addMediaSource"))
             @Suppress("UNCHECKED_CAST")
             val slot = get(activity, "preparedNext") as PreparedSlot<RemoteVideo>
-            assertTrue(slot.isFresh("102:${library.maxQuality}"))
+            assertFalse(slot.isFresh("102:${library.maxQuality}"))
         }
 
     @Test
@@ -292,7 +293,7 @@ class PlaybackQueueTest {
                 set(activity, "hud", LinearLayout(activity))
                 set(activity, "playbackText", TextView(activity))
                 set(activity, "progressBar", android.widget.ProgressBar(activity))
-                invoke(activity, "playEpisode", 1, 0L, true, false, false, true)
+                invoke(activity, "playEpisode", 1, 0L, true, false, false, true, false)
                 assertEquals(android.view.View.GONE, (get(activity, "hud") as LinearLayout).visibility)
                 assertFalse(
                     "Switching to the next episode must retain its running request",
@@ -387,7 +388,7 @@ class PlaybackQueueTest {
                 set(activity, "hud", LinearLayout(activity))
                 set(activity, "playbackText", TextView(activity))
                 set(activity, "progressBar", android.widget.ProgressBar(activity))
-                invoke(activity, "playEpisode", 1, 0L, true, false, false, false)
+                invoke(activity, "playEpisode", 1, 0L, true, false, false, false, false)
                 assertFalse(job.isCancelled)
                 invoke(activity, "invalidatePage")
                 assertTrue(job.isCancelled)

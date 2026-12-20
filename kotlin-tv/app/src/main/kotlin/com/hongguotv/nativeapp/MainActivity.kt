@@ -107,8 +107,8 @@ class MainActivity : Activity() {
     @Volatile private var relaySessionId: String? = null
     @Volatile private var relaySessionHost: String? = null
     private var relaySourceStartedRequest: String? = null
-    // 伴机源解码失败（3000..4999）的延迟重试标记：每轮伴机起播重置，限一次，防瞬态失败直接落面板。
-    private var relayDecodeRetried = false
+    // 伴机解码失败的一次性重建恢复标记：同一集最多自动重建播放器/会话一次，避免循环重试。
+    private var relayFreshRecoveryUsed = false
     private var reusableRelayWait: ReusableRelayWait? = null
     // 本次 playEpisode 已消费的复用资格只交给随后的伴机兜底；直接播放成功后立即废弃并删除。
     private var relayReuseForFailure: ReusableRelayWait? = null
@@ -2977,6 +2977,7 @@ class MainActivity : Activity() {
         recovering: Boolean = false,
         autoDowngrade: Boolean = false,
         automaticNext: Boolean = false,
+        forceRelay: Boolean = false,
     ) {
         cancelNextSeason()
         seasonSuppressed = false
@@ -3110,6 +3111,7 @@ class MainActivity : Activity() {
         if (hideAutoplayOverlay) main.postDelayed(showAutoNextHint, 300)
         recoveryDisplayActive = keepRecoveryStatus
         relayAttempted = false
+        if (!recovering) relayFreshRecoveryUsed = false
         relaySlowHintShown = false
         relayWaiting = false
         relaySourceStartedRequest = null
@@ -3230,6 +3232,12 @@ class MainActivity : Activity() {
         transportPlay = null
         sleepButton = null
         syncMediaSession()
+        if (forceRelay && relayStore.enabled) {
+            // 伴机解码失败后的重建恢复：跳过直连探测，直接按当前位置创建新的伴机会话。
+            relayAttempted = true
+            attemptRelayPlayback(position, autoplay)
+            return
+        }
         if (preparedRelay != null) {
             // 预创建会话已接管：原预取任务只负责创建会话，不再需要，取消并释放其传输。
             pending?.let {
@@ -3286,119 +3294,14 @@ class MainActivity : Activity() {
                     ensurePlayer()
                 p.setPlaybackSpeed(library.playbackSpeed)
                 val listener =
-                    object : Player.Listener {
-                        private fun active() =
-                            player === p &&
-                                generation == ticket &&
-                                p.currentMediaItem?.mediaId == data.episodes.getOrNull(episodeIndex)
-
-                        override fun onPlaybackStateChanged(state: Int) {
-                            if (!active()) return
-                            if (state == Player.STATE_READY) {
-                                if (!p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
-                                    playerFailure(
-                                        PlaybackException(
-                                            "资源没有可解码的视频轨道",
-                                            null,
-                                            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
-                                        )
-                                    )
-                                    return
-                                }
-                                playbackReady = true
-                                episodeDuration = p.duration.coerceAtLeast(0)
-                                if (firstReady) {
-                                    firstReady = false
-                                    readySince = android.os.SystemClock.elapsedRealtime()
-                                    android.util.Log.i(
-                                        "HongguoTV",
-                                        "Playback ready episode=${episodeIndex+1} preloaded=${prefetched!=null} reused=$reuse elapsedMs=${readySince-playbackStarted}",
-                                    )
-                                }
-                                if (hud.visibility == View.VISIBLE) updatePlaybackText()
-                            }
-                            syncMediaSession()
-                            if (state == Player.STATE_ENDED) {
-                                saveProgress(true)
-                                if (sleepTimer.episodeEnded()) stopForSleep()
-                                else if (
-                                    foreground &&
-                                        requestedAutoplay &&
-                                        !pausedForLifecycle &&
-                                        library.autoNext &&
-                                        episodeIndex < data.episodes.lastIndex
-                                )
-                                    playEpisode(episodeIndex + 1, automaticNext = true)
-                                else {
-                                    val continueSeason = requestedAutoplay
-                                    requestedAutoplay = false
-                                    p.pause()
-                                    playbackText.text = "本集已结束"
-                                    showPanel()
-                                    if (continueSeason && foreground && !pausedForLifecycle && !sleepStopped && library.autoNext &&
-                                        episodeIndex == data.episodes.lastIndex) finishSeason(data)
-                                }
-                            }
-                        }
-
-                        override fun onRenderedFirstFrame() {
-                            if (active() && firstFrame) {
-                                firstFrame = false
-                                playbackFirstFrame()
-                                android.util.Log.i(
-                                    "HongguoTV",
-                                    "Playback first frame episode=${episodeIndex+1} preloaded=${prefetched!=null} reused=$reuse elapsedMs=${android.os.SystemClock.elapsedRealtime()-playbackStarted}",
-                                )
-                            }
-                        }
-
-                        override fun onIsPlayingChanged(playing: Boolean) {
-                            if (active()) {
-                                if (hud.visibility == View.VISIBLE) showHud()
-                                syncMediaSession()
-                            }
-                        }
-
-                        override fun onPlaybackParametersChanged(parameters: PlaybackParameters) {
-                            if (active()) syncMediaSession()
-                        }
-
-                        override fun onPositionDiscontinuity(
-                            oldPosition: Player.PositionInfo,
-                            newPosition: Player.PositionInfo,
-                            reason: Int,
-                        ) {
-                            if (
-                                player === p &&
-                                    generation == ticket &&
-                                    newPosition.mediaItem?.mediaId ==
-                                        queuedNext?.let {
-                                            data.episodes.getOrNull(queuedEpisode)
-                                        } &&
-                                    reason in
-                                        listOf(
-                                            Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
-                                            Player.DISCONTINUITY_REASON_SEEK,
-                                        )
-                            ) {
-                                if (
-                                    advanceQueuedEpisode(
-                                        oldPosition.positionMs,
-                                        reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
-                                    )
-                                ) {
-                                    playbackStarted = android.os.SystemClock.elapsedRealtime()
-                                    firstReady = true
-                                    firstFrame = true
-                                }
-                            }
-                            if (active()) syncMediaSession()
-                        }
-
-                        override fun onPlayerError(error: PlaybackException) {
-                            if (active()) playerFailure(error)
-                        }
-                    }
+                    createDirectListener(
+                        p = p,
+                        ticket = ticket,
+                        data = data,
+                        preloaded = prefetched != null,
+                        reused = reuse,
+                        startedAt = playbackStarted,
+                    )
                 playerListener = listener
                 p.addListener(listener)
                 val source = episodeSource(remote, requestedId)
@@ -3415,6 +3318,145 @@ class MainActivity : Activity() {
         )
         // work() 会先取消上一项工作，因此在它建立新任务之后绑定本次接管资源。
         promotedPreparation = pending
+    }
+
+    /** 构造直连播放监听器；初始直连起播与伴机→直连队列切换共用。 */
+    private fun createDirectListener(
+        p: ExoPlayer,
+        ticket: Int,
+        data: Detail,
+        preloaded: Boolean,
+        reused: Boolean,
+        startedAt: Long,
+    ): Player.Listener {
+        var firstReady = true
+        var firstFrame = true
+        var playbackStarted = startedAt
+        return object : Player.Listener {
+            private fun active() =
+                player === p &&
+                    generation == ticket &&
+                    p.currentMediaItem?.mediaId == data.episodes.getOrNull(episodeIndex)
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (!active()) return
+                if (state == Player.STATE_READY) {
+                    if (!p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+                        playerFailure(
+                            PlaybackException(
+                                "资源没有可解码的视频轨道",
+                                null,
+                                PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                            )
+                        )
+                        return
+                    }
+                    playbackReady = true
+                    episodeDuration = p.duration.coerceAtLeast(0)
+                    if (firstReady) {
+                        firstReady = false
+                        readySince = android.os.SystemClock.elapsedRealtime()
+                        android.util.Log.i(
+                            "HongguoTV",
+                            "Playback ready episode=${episodeIndex+1} preloaded=$preloaded reused=$reused elapsedMs=${readySince-playbackStarted}",
+                        )
+                    }
+                    if (hud.visibility == View.VISIBLE) updatePlaybackText()
+                }
+                syncMediaSession()
+                if (state == Player.STATE_ENDED) {
+                    saveProgress(true)
+                    if (sleepTimer.episodeEnded()) stopForSleep()
+                    else if (
+                        foreground &&
+                            requestedAutoplay &&
+                            !pausedForLifecycle &&
+                            library.autoNext &&
+                            episodeIndex < data.episodes.lastIndex
+                    )
+                        playEpisode(episodeIndex + 1, automaticNext = true)
+                    else {
+                        val continueSeason = requestedAutoplay
+                        requestedAutoplay = false
+                        p.pause()
+                        playbackText.text = "本集已结束"
+                        showPanel()
+                        if (continueSeason && foreground && !pausedForLifecycle && !sleepStopped &&
+                            library.autoNext && episodeIndex == data.episodes.lastIndex
+                        ) finishSeason(data)
+                    }
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                if (active() && firstFrame) {
+                    firstFrame = false
+                    playbackFirstFrame()
+                    android.util.Log.i(
+                        "HongguoTV",
+                        "Playback first frame episode=${episodeIndex+1} preloaded=$preloaded reused=$reused elapsedMs=${android.os.SystemClock.elapsedRealtime()-playbackStarted}",
+                    )
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                if (active()) {
+                    if (hud.visibility == View.VISIBLE) showHud()
+                    syncMediaSession()
+                }
+            }
+
+            override fun onPlaybackParametersChanged(parameters: PlaybackParameters) {
+                if (active()) syncMediaSession()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                val transitionReason =
+                    reason in
+                        listOf(
+                            Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+                            Player.DISCONTINUITY_REASON_SEEK,
+                        )
+                if (player === p && generation == ticket && transitionReason) {
+                    if (
+                        queuedNext != null &&
+                            newPosition.mediaItem?.mediaId == data.episodes.getOrNull(queuedEpisode)
+                    ) {
+                        if (
+                            advanceQueuedEpisode(
+                                oldPosition.positionMs,
+                                reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+                            )
+                        ) {
+                            playbackStarted = android.os.SystemClock.elapsedRealtime()
+                            firstReady = true
+                            firstFrame = true
+                        }
+                    } else if (
+                        queuedRelay != null &&
+                            newPosition.mediaItem?.mediaId == data.episodes.getOrNull(queuedRelayEpisode)
+                    ) {
+                        if (
+                            advanceQueuedRelayFromDirect(
+                                oldPosition.positionMs,
+                                reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+                            )
+                        ) {
+                            return
+                        }
+                    }
+                }
+                if (active()) syncMediaSession()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (active()) playerFailure(error)
+            }
+        }
     }
 
     private fun claimPendingPreparation(key: String): PendingEpisodePreparation? {
@@ -3507,7 +3549,7 @@ class MainActivity : Activity() {
         val metadataAhead = data.episodes.drop(episodeIndex + 2).take(2)
         val quality = library.maxQuality
         val key = "$id:$quality"
-        if (relaySessionId != null) queuePreparedRelay(id, quality)
+        queuePreparedRelay(id, quality)
         if (
             preparedNext.isFresh(key) ||
                 nextRelaySlot.peekFresh(id, quality) != null ||
@@ -3686,12 +3728,10 @@ class MainActivity : Activity() {
                 sleepStopped ||
                 sleepTimer.episodesLeft == 1 ||
                 queuedNext != null ||
+                queuedRelay != null ||
                 next !in data.episodes.indices ||
                 key != "${data.episodes[next]}:${library.maxQuality}" ||
                 p.mediaItemCount != 1 ||
-                // 伴机播放期间不把直连下一集加入播放器队列，留给切集时由 playEpisode 接管。
-                relayRequestId != null ||
-                relaySessionId != null ||
                 p.currentMediaItem?.mediaId != data.episodes[episodeIndex]
         )
             return
@@ -3715,7 +3755,7 @@ class MainActivity : Activity() {
         queuedHttp = null
     }
 
-    /** 伴机播放期间把已就绪的下一集 HLS 源加入当前播放器队列，避免结尾 stop/clear 重建。 */
+    /** 把已就绪的下一集伴机 HLS 源加入当前播放器队列，避免结尾 stop/clear 重建。 */
     private fun queuePreparedRelay(id: String, quality: Int) {
         val p = player ?: return
         val data = detail ?: return
@@ -3731,7 +3771,6 @@ class MainActivity : Activity() {
                 episodeIndex >= data.episodes.lastIndex ||
                 data.episodes[episodeIndex + 1] != id ||
                 quality != library.maxQuality ||
-                relaySessionId == null ||
                 p.mediaItemCount != 1 ||
                 p.currentMediaItem?.mediaId != data.episodes[episodeIndex]
         )
@@ -3757,6 +3796,214 @@ class MainActivity : Activity() {
         queuedRelay = null
         queuedRelayEpisode = -1
         if (queued != null) stopNextRelayEntry(queued)
+    }
+
+    /** 队列切换公共收尾：保存旧集进度、更新集数标题、移除旧媒体项并重置预加载与恢复状态。 */
+    private fun finishQueuedTransition(
+        p: ExoPlayer,
+        data: Detail,
+        oldPositionMs: Long,
+        oldDurationMs: Long,
+        completed: Boolean,
+        nextEpisode: Int,
+        nextQuality: String,
+        configureMedia: () -> Unit,
+    ) {
+        val old =
+            WatchProgress(
+                data.series,
+                data.episodes[episodeIndex],
+                episodeIndex,
+                oldPositionMs.coerceAtLeast(0),
+                maxOf(oldDurationMs, oldPositionMs),
+                completed,
+                System.currentTimeMillis(),
+            )
+        library.save(old)
+        cloudAccount.upload(
+            CloudProgress(
+                old.series,
+                old.episodeId,
+                old.episodeIndex,
+                old.position,
+                old.duration,
+                old.updatedAt,
+            ),
+            data.episodes.size,
+            true,
+        )
+        social.reset()
+        episodeIndex = nextEpisode
+        group = episodeIndex / 20
+        if (p.currentMediaItemIndex > 0) p.removeMediaItems(0, p.currentMediaItemIndex)
+        quality = nextQuality
+        pendingSeek = null
+        startPosition = 0
+        playbackReady = p.playbackState == Player.STATE_READY
+        readySince = android.os.SystemClock.elapsedRealtime()
+        prefetchAttempts = 0
+        prefetchAttemptAt = 0
+        nextRelayKey = ""
+        relayPrefetchAttempts = 0
+        relayPrefetchAttemptAt = 0
+        prefetchFinalAttemptDone = false
+        relayFreshRecoveryUsed = false
+        relayCurrentCompleted = false
+        cancelRecovery()
+        recovery.reset()
+        playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
+        controls.removeAllViews()
+        controls.visibility = View.GONE
+        panel = false
+        main.removeCallbacks(showAutoNextHint)
+        autoNextPreparingHint = false
+        hideAutoplayOverlay = completed
+        if (completed) hidePlaybackOverlay()
+        transportPlay = null
+        configureMedia()
+        saveProgress()
+        syncMediaSession()
+        if (completed && sleepTimer.episodeEnded()) stopForSleep()
+    }
+
+    /** 直连→伴机队列切换：不停止播放器，关闭旧直连资源并安装伴机监听器。 */
+    private fun advanceQueuedRelayFromDirect(oldPlayerPositionMs: Long, completed: Boolean): Boolean {
+        val p = player ?: return false
+        val data = detail ?: return false
+        val next = queuedRelay ?: return false
+        if (
+            queuedRelayEpisode != episodeIndex + 1 ||
+                p.currentMediaItem?.mediaId != data.episodes.getOrNull(queuedRelayEpisode)
+        )
+            return false
+        val oldPosition = oldPlayerPositionMs.coerceAtLeast(0)
+        val oldDuration = maxOf(episodeDuration, oldPosition)
+        val ticket = generation
+        finishQueuedTransition(
+            p,
+            data,
+            oldPosition,
+            oldDuration,
+            completed,
+            queuedRelayEpisode,
+            "伴机转码 ${next.qualityLabel}",
+        ) {
+            val previousVideo = video
+            val previousHttp = playbackHttp
+            video = null
+            playbackHttp = null
+            previousVideo?.close()
+            closeTransport(previousHttp)
+            queuedRelay = null
+            queuedRelayEpisode = -1
+            val oldSessionId = relaySessionId
+            val oldHost = relaySessionHost ?: relayStore.host
+            synchronized(relaySessionLock) {
+                relayRequestId = next.requestId
+                relaySessionId = next.sessionId
+                relaySessionHost = next.host
+            }
+            if (!oldSessionId.isNullOrBlank() && oldSessionId != next.sessionId) {
+                enqueueRelayStop(oldHost, oldSessionId)
+            }
+            relayCurrentHlsUrl = next.hlsUrl
+            relayCurrentQualityLabel = next.qualityLabel
+            relayCurrentStartPosition = 0L
+            relayBaseOffsetMs = next.baseOffsetMs.coerceAtLeast(0L)
+            relayAnchorPending = false
+            relayAnchorTargetMs = 0L
+            relayCurrentCompleted = false
+            relaySlowHintShown = false
+            relayAttempted = true
+            relayWaiting = false
+            relaySourceStartedRequest = next.requestId
+            reusableRelayWait = null
+            relayReuseForFailure = null
+            episodeDuration = relayEpisodePosition(relayBaseOffsetMs, p.duration.coerceAtLeast(0))
+            playerListener?.let { p.removeListener(it) }
+            val relayListener = createRelayListener(p, ticket, data)
+            playerListener = relayListener
+            p.addListener(relayListener)
+            startRelaySpeedWatch(ticket)
+            android.util.Log.i(
+                "HongguoTV",
+                "Relay queue transition from direct episode=${episodeIndex+1} session=${next.sessionId}",
+            )
+        }
+        return true
+    }
+
+    /** 伴机→直连队列切换：不停止播放器，停止旧伴机会话并安装直连监听器。 */
+    private fun advanceQueuedDirectFromRelay(oldPlayerPositionMs: Long, completed: Boolean): Boolean {
+        val p = player ?: return false
+        val data = detail ?: return false
+        val next = queuedNext ?: return false
+        if (
+            queuedEpisode != episodeIndex + 1 ||
+                p.currentMediaItem?.mediaId != data.episodes.getOrNull(queuedEpisode)
+        )
+            return false
+        val oldPosition = relayEpisodePosition(relayBaseOffsetMs, oldPlayerPositionMs)
+        val oldDuration = maxOf(episodeDuration, oldPosition)
+        val ticket = generation
+        val nextHttp = queuedHttp
+        finishQueuedTransition(
+            p,
+            data,
+            oldPosition,
+            oldDuration,
+            completed,
+            queuedEpisode,
+            next.info.quality,
+        ) {
+            val oldSessionId = relaySessionId
+            val oldHost = relaySessionHost ?: relayStore.host
+            synchronized(relaySessionLock) {
+                relayRequestId = null
+                relaySessionId = null
+                relaySessionHost = null
+            }
+            if (!oldSessionId.isNullOrBlank()) enqueueRelayStop(oldHost, oldSessionId)
+            stopRelaySpeedWatch()
+            relayBaseOffsetMs = 0L
+            relayAnchorPending = false
+            relayAnchorTargetMs = 0L
+            relayCurrentHlsUrl = ""
+            relayCurrentQualityLabel = ""
+            relayCurrentStartPosition = 0L
+            relayCurrentCompleted = false
+            relaySlowHintShown = false
+            relayWaiting = false
+            relayReuseForFailure = null
+            reusableRelayWait = null
+            video = next
+            playbackHttp = nextHttp
+            queuedNext = null
+            queuedHttp = null
+            queuedEpisode = -1
+            attemptedQuality = 0
+            currentTrack = runCatching { next.trackInfo() }.getOrNull()
+            currentRendition = null
+            currentTiers = emptyList()
+            episodeDuration = p.duration.coerceAtLeast(0)
+            playerListener?.let { p.removeListener(it) }
+            val directListener =
+                createDirectListener(
+                    p = p,
+                    ticket = ticket,
+                    data = data,
+                    preloaded = true,
+                    reused = true,
+                    startedAt = android.os.SystemClock.elapsedRealtime(),
+                )
+            playerListener = directListener
+            p.addListener(directListener)
+            android.util.Log.i(
+                "HongguoTV",
+                "Playback queue transition from relay episode=${episodeIndex+1}",
+            )
+        }
+        return true
     }
 
     /** Queue transition only: no stop, clearMediaItems, setMediaSource or prepare. */
@@ -3818,6 +4065,7 @@ class MainActivity : Activity() {
         relayPrefetchAttemptAt = 0
         prefetchFinalAttemptDone = false
         relayCurrentCompleted = false
+        relayFreshRecoveryUsed = false
         cancelRecovery()
         recovery.reset()
         playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
@@ -3911,6 +4159,7 @@ class MainActivity : Activity() {
         relayPrefetchAttempts = 0
         relayPrefetchAttemptAt = 0
         prefetchFinalAttemptDone = false
+        relayFreshRecoveryUsed = false
         cancelRecovery()
         recovery.reset()
         playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
@@ -4654,6 +4903,130 @@ class MainActivity : Activity() {
         )
     }
 
+    /** 构造伴机播放监听器；初始/预创建伴机起播与直连→伴机队列切换共用。 */
+    private fun createRelayListener(p: ExoPlayer, ticket: Int, data: Detail): Player.Listener =
+        object : Player.Listener {
+            private fun active() =
+                player === p &&
+                    generation == ticket &&
+                    relaySessionId != null &&
+                    p.currentMediaItem?.mediaId == data.episodes.getOrNull(episodeIndex)
+
+            private fun anchorRelayStartIfNeeded() {
+                // setMediaSource/seekTo 阶段的占位时间轴仍处于 IDLE，不能提前消费锚定；
+                // 等 prepare 后真实 HLS 时间轴就绪（BUFFERING/READY）再一次性跳转。
+                if (!relayAnchorPending || p.currentTimeline.isEmpty ||
+                    p.playbackState == Player.STATE_IDLE
+                )
+                    return
+                relayAnchorPending = false
+                p.seekTo(relayAnchorTargetMs)
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (active()) anchorRelayStartIfNeeded()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                val transitionReason =
+                    reason in
+                        listOf(
+                            Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+                            Player.DISCONTINUITY_REASON_SEEK,
+                        )
+                if (player === p && generation == ticket && transitionReason) {
+                    if (
+                        queuedRelay != null &&
+                            newPosition.mediaItem?.mediaId == data.episodes.getOrNull(queuedRelayEpisode)
+                    ) {
+                        advanceQueuedRelayEpisode(
+                            oldPosition.positionMs,
+                            reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+                        )
+                    } else if (
+                        queuedNext != null &&
+                            newPosition.mediaItem?.mediaId == data.episodes.getOrNull(queuedEpisode)
+                    ) {
+                        if (
+                            advanceQueuedDirectFromRelay(
+                                oldPosition.positionMs,
+                                reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+                            )
+                        ) {
+                            return
+                        }
+                    }
+                }
+                if (active()) syncMediaSession()
+            }
+
+            override fun onRenderedFirstFrame() {
+                if (!active()) return
+                if (waitingForFirstFrame) playbackFirstFrame()
+                android.util.Log.i(
+                    "HongguoTV",
+                    "Relay first frame episode=${episodeIndex + 1} session=$relaySessionId",
+                )
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (!active()) return
+                anchorRelayStartIfNeeded()
+                if (state == Player.STATE_READY) {
+                    playbackReady = true
+                    episodeDuration =
+                        relayEpisodePosition(relayBaseOffsetMs, p.duration.coerceAtLeast(0))
+                    // 伴机源同样记录稳定起点，供下一集预加载判断当前播放已稳定。
+                    if (readySince == 0L) readySince = android.os.SystemClock.elapsedRealtime()
+                    if (hud.visibility == View.VISIBLE) updatePlaybackText()
+                }
+                syncMediaSession()
+                if (state == Player.STATE_ENDED) {
+                    saveProgress(true)
+                    if (sleepTimer.episodeEnded()) stopForSleep()
+                    else if (
+                        foreground && requestedAutoplay && !pausedForLifecycle && library.autoNext &&
+                            !sleepStopped &&
+                            episodeIndex + 1 < data.episodes.size
+                    ) {
+                        playEpisode(episodeIndex + 1, automaticNext = true)
+                    } else if (foreground && requestedAutoplay && !pausedForLifecycle &&
+                        !sleepStopped && library.autoNext && episodeIndex == data.episodes.lastIndex) {
+                        finishSeason(data)
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (!active()) return
+                // 伴机解码失败（媒体服务崩溃/解码器异常）：不在原播放器上重试同一源，
+                // 释放播放器后从当前位置重建伴机会话，每集最多自动恢复一次，避免重复中断与音画不同步。
+                if (error.errorCode in 3000..4999 && !relayFreshRecoveryUsed && relayStore.enabled) {
+                    relayFreshRecoveryUsed = true
+                    val retryPosition = currentPosition().coerceAtLeast(0)
+                    android.util.Log.w(
+                        "HongguoTV",
+                        "Relay decode failure (${error.errorCode}); rebuilding player at ${formatTime(retryPosition)}",
+                    )
+                    stopRelaySpeedWatch()
+                    releasePlayer(keepPrepared = false)
+                    playEpisode(
+                        episodeIndex,
+                        retryPosition,
+                        requestedAutoplay,
+                        recovering = true,
+                        forceRelay = true,
+                    )
+                    return
+                }
+                playerFailure(error)
+            }
+        }
+
     /** 伴机会话就绪后的统一起播：绑定监听器、切 HLS、启动性能监测。须在主线程调用。 */
     private fun beginRelayPlayback(
         result: RelayPlayback,
@@ -4668,7 +5041,6 @@ class MainActivity : Activity() {
         // 同一请求的状态轮询只返回一次成功；额外回调不得重复 setMediaSource/prepare。
         if (relaySourceStartedRequest == requestId) return
         relaySourceStartedRequest = requestId
-        relayDecodeRetried = false
         relayWaiting = false
         // 成功以服务端返回的实际 ID 为准；老伴机 200 的 ID 可能与预生成意图不同。
         if (!alreadyRegistered) registerCreatedRelaySession(requestId, result.sessionId, relayStore.host)
@@ -4683,130 +5055,7 @@ class MainActivity : Activity() {
         playerListener?.let { player?.removeListener(it) }
         playerListener = null
         val p = ensurePlayer()
-        val relayListener =
-            object : Player.Listener {
-                private fun active() =
-                    player === p &&
-                        generation == ticket &&
-                        relaySessionId != null &&
-                        p.currentMediaItem?.mediaId == data.episodes.getOrNull(episodeIndex)
-
-                private fun anchorRelayStartIfNeeded() {
-                    // setMediaSource/seekTo 阶段的占位时间轴仍处于 IDLE，不能提前消费锚定；
-                    // 等 prepare 后真实 HLS 时间轴就绪（BUFFERING/READY）再一次性跳转。
-                    if (!relayAnchorPending || p.currentTimeline.isEmpty ||
-                        p.playbackState == Player.STATE_IDLE
-                    )
-                        return
-                    relayAnchorPending = false
-                    p.seekTo(relayAnchorTargetMs)
-                }
-
-                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                    if (active()) anchorRelayStartIfNeeded()
-                }
-
-                override fun onPositionDiscontinuity(
-                    oldPosition: Player.PositionInfo,
-                    newPosition: Player.PositionInfo,
-                    reason: Int,
-                ) {
-                    if (
-                        player === p &&
-                            generation == ticket &&
-                            queuedRelay != null &&
-                            newPosition.mediaItem?.mediaId == data.episodes.getOrNull(queuedRelayEpisode) &&
-                            reason in
-                                listOf(
-                                    Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
-                                    Player.DISCONTINUITY_REASON_SEEK,
-                                )
-                    ) {
-                        advanceQueuedRelayEpisode(
-                            oldPosition.positionMs,
-                            reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
-                        )
-                    }
-                    if (active()) syncMediaSession()
-                }
-
-                override fun onRenderedFirstFrame() {
-                    if (!active()) return
-                    if (waitingForFirstFrame) playbackFirstFrame()
-                    android.util.Log.i(
-                        "HongguoTV",
-                        "Relay first frame episode=${episodeIndex + 1} session=$relaySessionId",
-                    )
-                }
-
-                override fun onPlaybackStateChanged(state: Int) {
-                    if (!active()) return
-                    anchorRelayStartIfNeeded()
-                    if (state == Player.STATE_READY) {
-                        playbackReady = true
-                        episodeDuration =
-                            relayEpisodePosition(relayBaseOffsetMs, p.duration.coerceAtLeast(0))
-                        // 伴机源同样记录稳定起点，供下一集预加载判断当前播放已稳定。
-                        if (readySince == 0L) readySince = android.os.SystemClock.elapsedRealtime()
-                        if (hud.visibility == View.VISIBLE) updatePlaybackText()
-                    }
-                    syncMediaSession()
-                    if (state == Player.STATE_ENDED) {
-                        saveProgress(true)
-                        if (sleepTimer.episodeEnded()) stopForSleep()
-                        else if (
-                            foreground && requestedAutoplay && !pausedForLifecycle && library.autoNext &&
-                                !sleepStopped &&
-                                episodeIndex + 1 < data.episodes.size
-                        ) {
-                            playEpisode(episodeIndex + 1, automaticNext = true)
-                        } else if (foreground && requestedAutoplay && !pausedForLifecycle &&
-                            !sleepStopped && library.autoNext && episodeIndex == data.episodes.lastIndex) {
-                            finishSeason(data)
-                        }
-                    }
-                }
-
-                override fun onPlayerError(error: PlaybackException) {
-                    if (!active()) return
-                    // 伴机流解码失败（3000..4999）：连播切集瞬间 MTK 旧解码器实例尚未归还
-                    // 硬件资源，新解码器初始化报 GRM「No Enough Resource」的瞬态竞争
-                    // （2026-12-09 实机复现，720×1280 格式初始化全部成功，非码流问题）。
-                    // 延迟后对同一伴机源重试一次——会话仍在转码，HLS 复用零成本；重试成功
-                    // 不落 learnFailure，避免瞬态失败被持久化成能力黑名单。仍失败交回
-                    // playerFailure 走既有面板（relayAttempted 已置位，不会循环重试伴机）。
-                    if (error.errorCode in 3000..4999 && !relayDecodeRetried) {
-                        relayDecodeRetried = true
-                        android.util.Log.w(
-                            "HongguoTV",
-                            "Relay decode error (${error.errorCode}); retrying same relay source in 2s",
-                        )
-                        playbackText.text = "伴机解码等待资源释放，即将重试…"
-                        progressBar.visibility = View.VISIBLE
-                        p.stop()
-                        val retryEpisodeIndex = episodeIndex
-                        playbackText.postDelayed(
-                            {
-                                if (generation != ticket || relaySessionId == null || player !== p ||
-                                    episodeIndex != retryEpisodeIndex
-                                )
-                                    return@postDelayed
-                                val retryId = data.episodes.getOrNull(episodeIndex) ?: return@postDelayed
-                                startRelaySource(
-                                    p,
-                                    relayCurrentHlsUrl,
-                                    retryId,
-                                    relayCurrentStartPosition,
-                                    relayCurrentQualityLabel,
-                                )
-                            },
-                            2_000,
-                        )
-                        return
-                    }
-                    playerFailure(error)
-                }
-            }
+        val relayListener = createRelayListener(p, ticket, data)
         playerListener = relayListener
         p.addListener(relayListener)
         startRelaySource(p, result.hlsUrl, requestedId, position, result.qualityLabel)
