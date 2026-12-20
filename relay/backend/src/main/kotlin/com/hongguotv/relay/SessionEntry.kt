@@ -12,6 +12,8 @@ data class SessionBackendStatus(
     val positionSec: Double = 0.0,
     val speed: Double? = null,
     val failReason: String? = null,
+    /** 当前 HLS 时间轴 0 对应的集内起始秒（已按关键帧吸附）；用于 TV 进度换算。 */
+    val startOffsetSec: Double = 0.0,
 )
 
 /**

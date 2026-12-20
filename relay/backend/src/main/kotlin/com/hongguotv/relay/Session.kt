@@ -44,6 +44,8 @@ class Session(
     private val onStarting: () -> Unit = {},
     /** 会话自然完成或失败的唯一终态通知；STOPPED/取消及 seek 重启均不触发。 */
     private val onTerminal: (State) -> Unit = {},
+    /** 会话首次转码的起始偏移秒；默认 0 保持老伴机与 selftest 行为。 */
+    initialOffsetSec: Double = 0.0,
 ) : SessionBackend {
     enum class State { RUNNING, COMPLETED, FAILED, STOPPED }
 
@@ -58,6 +60,9 @@ class Session(
     @Volatile var failReason: String? = null
         private set
     @Volatile var positionUs = 0L
+        private set
+    /** 当前 HLS 时间轴 0 对应的集内秒数；与 `-progress` 的 `positionUs` 分离，不被其覆盖。 */
+    @Volatile var baseOffsetSec = 0.0
         private set
     @Volatile var startIdx = 0
         private set
@@ -76,7 +81,7 @@ class Session(
     val indexFile: Path = workDir.resolve("index.m3u8")
 
     init {
-        start(0.0)
+        start(initialOffsetSec)
     }
 
     /** 启动/重启转码；offsetSec 为点播进度目标（微秒换算见 TranscodeFeed.startIndex）。 */
@@ -93,6 +98,7 @@ class Session(
         failReason = null
         stopProcess()
         if (cancelled()) throw SessionCancelledException()
+        val requestedOffsetSec = clampOffset(offsetSec)
         if (fileMode) {
             // 首次起播在会话创建线程上同步下载（与 VVC 路径的 readHeader/RAP 扫描同为秒级阻塞）；
             // seek 直接复用缓存文件，此处即时返回。
@@ -140,8 +146,9 @@ class Session(
                 // 重叠/空洞（seek 后音画越播越歪的根因，2026-11-28 实测复现）。
                 // 音频重编码 AAC：流复制在 seek 后时间轴会与视频分段错位，重编码让音视频
                 // 时间戳同源严格对齐。
-                val seekSec = TranscodeFeed.seekSeconds(table, seekSync, offsetSec)
+                val seekSec = TranscodeFeed.seekSeconds(table, seekSync, requestedOffsetSec)
                 positionUs = (seekSec * 1_000_000).toLong()
+                baseOffsetSec = seekSec
                 listOf(
                     ffmpegPath, "-hide_banner", "-loglevel", "error", "-nostdin",
                     "-ss", seekSec.toString(),
@@ -157,9 +164,10 @@ class Session(
                     index,
                 )
             } else {
-                val idx = TranscodeFeed.startIndex(table, (offsetSec * 1_000_000).toLong(), rapIndices)
+                val idx = TranscodeFeed.startIndex(table, (requestedOffsetSec * 1_000_000).toLong(), rapIndices)
                 startIdx = idx
                 positionUs = table.samples.getOrNull(idx)?.dts ?: 0L
+                baseOffsetSec = positionUs / 1_000_000.0
                 listOf(
                     ffmpegPath, "-hide_banner", "-loglevel", "error", "-nostdin",
                     "-f", "vvc", "-r", TranscodeFeed.frameRate(table), "-i", "pipe:0",
@@ -225,7 +233,24 @@ class Session(
     override fun status(): SessionBackendStatus = SessionBackendStatus(
         positionSec = positionUs / 1_000_000.0,
         failReason = failReason,
+        startOffsetSec = baseOffsetSec,
     )
+
+    /** 把起始偏移钳制在估算片长内，避免超过末尾导致 ffmpeg 空输出；非法值按 0 处理。 */
+    private fun clampOffset(offsetSec: Double): Double {
+        if (!offsetSec.isFinite() || offsetSec <= 0.0) return 0.0
+        val samples = table.samples
+        val last = samples.lastOrNull() ?: return 0.0
+        val step =
+            if (samples.size >= 2) {
+                (last.dts - samples[samples.size - 2].dts).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+        val durationSec = (last.dts + step) / 1_000_000.0
+        val maxOffset = (durationSec - 0.001).coerceAtLeast(0.0)
+        return offsetSec.coerceAtMost(maxOffset)
+    }
 
     @Synchronized
     override fun stop() {

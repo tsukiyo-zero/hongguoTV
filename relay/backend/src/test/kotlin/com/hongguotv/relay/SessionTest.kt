@@ -109,10 +109,12 @@ class SessionTest {
         table: Mp4SampleTable.Table = fakeTable(),
         onStarting: () -> Unit = {},
         onTerminal: (Session.State) -> Unit = {},
+        initialOffsetSec: Double = 0.0,
     ) = Session(
         "t1", FakeSource(280), FakeSource(280), table, emptyList(), dir.toPath(),
         "http://127.0.0.1:9/a/t1/audio.mp4", script.absolutePath, "libx264",
         onStarting = onStarting, onTerminal = onTerminal,
+        initialOffsetSec = initialOffsetSec,
     )
 
     /** 文件模式会话：bytevc1 标签 + 2MB 假源（ensureInput 落盘 input.mp4）。 */
@@ -127,10 +129,12 @@ class SessionTest {
         onProgress: (read: Long, total: Long) -> Unit = { _, _ -> },
         onStarting: () -> Unit = {},
         onTerminal: (Session.State) -> Unit = {},
+        initialOffsetSec: Double = 0.0,
     ) = Session(
         "t1", source, source, table, emptyList(), dir.toPath(),
         "http://127.0.0.1:9/a/t1/audio.mp4", script.absolutePath, "libx264", "bytevc1", limit,
         cancelled, onProgress, onStarting, onTerminal,
+        initialOffsetSec = initialOffsetSec,
     )
 
     /** 多会话测试管理器统一登记，用例结束后关闭工作/清理线程，避免守护线程竞态影响后续用例。 */
@@ -257,6 +261,7 @@ class SessionTest {
         eventually { File(temp.root, "args-slow.log").readLines().size >= 4 }
         // 目标 1.0s：首个 dts≥1s 是 idx5，恰为同步样本 → 起喂样本 5
         assertEquals(5, target.startIdx)
+        assertEquals(1.0, target.status().startOffsetSec, 1e-9)
         target.stop()
         assertEquals(Session.State.STOPPED, target.state)
     }
@@ -707,5 +712,37 @@ class SessionTest {
         assertTrue(target.failReason.orEmpty().contains("源体积超限"))
         assertFalse(File(dir, "input.mp4").exists())
         assertFalse(File(temp.root, "args-slow.log").exists()) // ffmpeg 从未启动
+    }
+
+    @Test
+    fun `pipe 模式初始偏移从对应 RAP 开始并上报基准偏移`() {
+        val dir = temp.newFolder("pipe-offset")
+        val target = session(fakeFfmpeg(slow = true), dir, initialOffsetSec = 1.0)
+        eventually { File(temp.root, "args-slow.log").readLines().size >= 2 }
+        assertEquals(5, target.startIdx)
+        assertEquals(1.0, target.status().startOffsetSec, 1e-9)
+        target.stop()
+    }
+
+    @Test
+    fun `文件模式初始偏移吸附关键帧并上报基准偏移`() {
+        val dir = temp.newFolder("file-offset")
+        val target = fileSession(fakeFfmpeg(slow = true), dir, initialOffsetSec = 1.5)
+        eventually { File(temp.root, "args-slow.log").readLines().size >= 2 }
+        val args = File(temp.root, "args-slow.log").readLines().last()
+        assertTrue(args.contains("-ss 1.0"))
+        assertEquals(1.0, target.status().startOffsetSec, 1e-9)
+        target.stop()
+    }
+
+    @Test
+    fun `超长初始偏移钳制在片长内`() {
+        val dir = temp.newFolder("offset-clamp")
+        val target = session(fakeFfmpeg(slow = true), dir, initialOffsetSec = 99.0)
+        eventually { File(temp.root, "args-slow.log").readLines().size >= 2 }
+        val base = target.status().startOffsetSec
+        assertTrue("基准偏移应小于片长：$base", base in 0.0..2.0)
+        assertEquals(5, target.startIdx)
+        target.stop()
     }
 }
