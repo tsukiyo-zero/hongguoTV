@@ -43,7 +43,7 @@ Media3 的 `HlsMediaSource` 在播放列表带 `EXT-X-START` 时优先将其作�
 ### 3.2 TV 一次性显式锚定
 
 - `startRelaySource` 记录本次伴机会话的目标相对位置 `relayAnchorTargetMs`，并置 `relayAnchorPending = true`。
-- 在伴机专用监听器的 `onTimelineChanged`（时间轴已有窗口时）与 `onPlaybackStateChanged(STATE_READY)` 兜底检查中，一次性调用 `p.seekTo(relayAnchorTargetMs)`，随后清除待锚定标记。
+- 在伴机专用监听器的 `onTimelineChanged`（时间轴非空且播放器已离开 IDLE 时）与 `onPlaybackStateChanged(STATE_READY)` 兜底检查中，一次性调用 `p.seekTo(relayAnchorTargetMs)`，随后清除待锚定标记。
 - 一次性标记防止重复 seek 或覆盖用户后续拖动；`prepare()` 前原有的 `seekTo` 保留为快速路径。
 - `playEpisode`、`releasePlayer`、切集及伴机会话失效时重置锚定状态。
 
@@ -57,7 +57,7 @@ Media3 的 `HlsMediaSource` 在播放列表带 `EXT-X-START` 时优先将其作�
 - `Session` 构造增加 `initialOffsetSec: Double = 0.0`，初始化时从该偏移调用 `start(offsetSec)`：
   - 文件模式沿用 `-ss` 关键帧吸附逻辑（`TranscodeFeed.seekSeconds`）；
   - VVC 模式沿用 `startIndex` 的 RAP 对齐逻辑；
-  - 偏移超过片长时在 `Session` 内钳制到有效范围（不超过最后样本时间并留 1 秒余量），避免 ffmpeg 空输出。
+  - 偏移超过片长时在 `Session` 内钳制到有效范围（估算片长 = 最后样本 dts 加一帧步长，保留 1ms 余量），避免 ffmpeg 空输出。
 - 单独记录 `baseOffsetSec`（实际吸附后的起点秒），不随 `-progress` 的 `positionUs` 覆盖；`/seek` 重启时同步更新。
 - `SessionBackendStatus` 增加 `startOffsetSec: Double = 0.0`；`GET /session/{id}` 返回 `startOffsetSec`。
 - 会话指纹仍只包含 URL、keyB64、codec、quality，不加入 offset，保持同 ID 幂等和超时复用语义。
