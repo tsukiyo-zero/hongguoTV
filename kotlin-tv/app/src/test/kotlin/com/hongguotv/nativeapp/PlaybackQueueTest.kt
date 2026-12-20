@@ -407,4 +407,20 @@ class PlaybackQueueTest {
                 finish.countDown()
             }
         }
+
+    @Test
+    fun automaticNextShowsPreparingHintOnlyBeforeFirstFrame() =
+        fixture { activity, _, _, _ ->
+            val hud = get(activity, "hud") as LinearLayout
+            val text = get(activity, "playbackText") as TextView
+            set(activity, "waitingForFirstFrame", true)
+            set(activity, "hideAutoplayOverlay", true)
+            set(activity, "panel", false)
+            set(activity, "playError", false)
+            (get(activity, "showAutoNextHint") as Runnable).run()
+            assertEquals(android.view.View.VISIBLE, hud.visibility)
+            assertEquals("正在准备下一集…", text.text.toString())
+            invoke(activity, "playbackFirstFrame")
+            assertEquals(android.view.View.GONE, hud.visibility)
+        }
 }
