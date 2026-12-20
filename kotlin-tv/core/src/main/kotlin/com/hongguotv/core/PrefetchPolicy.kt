@@ -4,13 +4,13 @@ package com.hongguotv.core
 object PrefetchPolicy {
     const val WARM_BYTES = 2 * 1024 * 1024
 
-    /** Wall-clock time to the end matters: long episodes must not outlive the slot TTL. */
+    /** 按倍速折算的实际剩余时间；提前到 60 秒给媒体预热和伴机会话启动留出余量。 */
     fun nearEnd(position: Long, duration: Long, speed: Float): Boolean {
         if (
             duration <= 0 || position < 0 || position >= duration || !speed.isFinite() || speed <= 0
         )
             return false
-        return (duration - position) / speed <= 30_000f
+        return (duration - position) / speed <= 60_000f
     }
 
     /** Start sooner on short dramas, but do not compete with a starving current episode. */

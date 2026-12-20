@@ -98,17 +98,21 @@ class LowEndPlaybackTest {
     fun prefetchWindowUsesRemainingWallTimeAndRejectsUnknownDuration() {
         assertFalse(PrefetchPolicy.nearEnd(5_000, 180_000, 1f))
         assertTrue(PrefetchPolicy.nearEnd(150_000, 180_000, 1f))
+        assertTrue(PrefetchPolicy.nearEnd(120_000, 180_000, 1f))
+        assertFalse(PrefetchPolicy.nearEnd(119_999, 180_000, 1f))
         assertTrue(PrefetchPolicy.nearEnd(120_000, 180_000, 2f))
-        assertFalse(PrefetchPolicy.nearEnd(150_000, 180_000, .5f))
+        assertFalse(PrefetchPolicy.nearEnd(59_999, 180_000, 2f))
+        assertTrue(PrefetchPolicy.nearEnd(150_000, 180_000, .5f))
+        assertFalse(PrefetchPolicy.nearEnd(149_999, 180_000, .5f))
         assertFalse(PrefetchPolicy.nearEnd(0, 0, 1f))
         assertFalse(PrefetchPolicy.nearEnd(0, 180_000, Float.NaN))
     }
 
     @Test
-    fun nextEpisodeWarmupUsesThirtySecondsAndStableBufferedPlayback() {
+    fun nextEpisodeWarmupUsesSixtySecondsAndStableBufferedPlayback() {
         assertTrue(PrefetchPolicy.canStart(32000, 60000, 1f, 1500, 5000))
-        assertTrue(PrefetchPolicy.canStart(150000, 180000, 1f, 3000, 10000))
-        assertFalse(PrefetchPolicy.canStart(149999, 180000, 1f, 3000, 10000))
+        assertTrue(PrefetchPolicy.canStart(120000, 180000, 1f, 3000, 10000))
+        assertFalse(PrefetchPolicy.canStart(119999, 180000, 1f, 3000, 10000))
         assertFalse(PrefetchPolicy.canStart(32000, 60000, 1f, 1499, 10000))
         assertFalse(PrefetchPolicy.canStart(32000, 60000, 1f, 3000, 4999))
         assertTrue(PrefetchPolicy.canStart(58000, 60000, 1f, 3000, 2000))
