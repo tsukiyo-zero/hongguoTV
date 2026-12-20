@@ -78,6 +78,17 @@ internal class NextRelaySlot(
         return current
     }
 
+    /** 只取走匹配且就绪、未过期的会话；准备中、过期或键不匹配时保留原记录。 */
+    @Synchronized
+    fun takeReady(episodeId: String, maxQuality: Int): NextRelaySession? {
+        val current = entry ?: return null
+        if (current.episodeId != episodeId || current.maxQuality != maxQuality) return null
+        if (current.state != NextRelayState.READY || !isFresh(current)) return null
+        entry = null
+        revision++
+        return current
+    }
+
     /** 查看匹配且未过期的会话但不取走，用于避免重复启动预创建。 */
     @Synchronized
     fun peekFresh(episodeId: String, maxQuality: Int): NextRelaySession? {
