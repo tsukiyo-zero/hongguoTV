@@ -379,6 +379,9 @@ class MainActivity : Activity() {
     private val tabState = mutableMapOf<Int, CatalogState>()
     private val tabFocus = mutableMapOf<Int, String>()
     private val nav = mutableListOf<View>()
+    private val navigation by lazy {
+        CatalogNavigation(main, nav, { tab }, { screen == "catalog" }, ::switchTab)
+    }
     private val typeButtons = mutableMapOf<ContentType, View>()
     private var searchInput: View? = null
     private var searchButton: View? = null
@@ -565,15 +568,7 @@ class MainActivity : Activity() {
                 }
             }
             if (screen == "catalog" && accountCatalog() && library.isLoaded) {
-                val focusedTab = nav.indexOfFirst { it.hasFocus() }
-                val focusSource = sourceButtons.indexOfFirst { it.hasFocus() }
-                val focusFilter = reservationFilters.indexOfFirst { it.hasFocus() }
-                val focusManage = historyManage?.hasFocus() == true
-                showCatalog(focusNav = focusedTab >= 0)
-                if (focusedTab >= 0) nav.getOrNull(focusedTab)?.requestFocus()
-                else if (focusSource >= 0) sourceButtons.getOrNull(focusSource)?.requestFocus()
-                else if (focusFilter >= 0) reservationFilters.getOrNull(focusFilter)?.requestFocus()
-                else if (focusManage) historyManage?.requestFocus()
+                navigation.restoreAfterRefresh(sourceButtons, reservationFilters, { historyManage }) { showCatalog(focusNav = it) }
                 if (cloudAccount.signedIn) {
                     if (
                         tab == 5 &&
@@ -1031,22 +1026,7 @@ class MainActivity : Activity() {
             val item = addButton(top, label, index == tab) { switchTab(index) }
             item.textSize = if (widthDp() < 1000) 13f else 15f
             item.setPadding(dp(9), dp(10), dp(9), dp(10))
-            fun paint(focused: Boolean) {
-                item.background = TvVisual.tab(this, focused, index == tab)
-                item.setTextColor(if (index == tab) TvStyle.accent else if (focused) white else muted)
-                item.setTypeface(null, if (focused || index == tab) Typeface.BOLD else Typeface.NORMAL)
-            }
-            paint(false)
-            val selectTab = Runnable {
-                if (screen == "catalog" && nav.getOrNull(index) === item && item.hasFocus() && index != tab)
-                    switchTab(index)
-            }
-            item.setOnFocusChangeListener { _, focused ->
-                paint(focused)
-                main.removeCallbacks(selectTab)
-                // 只加载停留的栏目，逐项经过时仍立即显示焦点。
-                if (focused && index != tab) main.postDelayed(selectTab, 150L)
-            }
+            navigation.bind(item, index)
             nav += item
         }
         nav.forEachIndexed { index, item ->
@@ -6477,17 +6457,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() = goBack()
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // 快速移到目标栏目后立即按下，先切换再由新页面处理方向键。
-        if (screen == "catalog" && event.action == KeyEvent.ACTION_DOWN &&
-            event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-            val target = nav.indexOfFirst { it.hasFocus() }
-            if (target >= 0 && target != tab) {
-                switchTab(target)
-                val entryId = nav.getOrNull(target)?.nextFocusDownId ?: View.NO_ID
-                if (entryId != View.NO_ID && root.findViewById<View>(entryId)?.requestFocus() == true)
-                    return true
-            }
-        }
+        if (navigation.enter(event, root)) return true
         if (screen == "player") {
             if (panel && !playError && event.action == KeyEvent.ACTION_DOWN) showHud()
             val key = event.keyCode
