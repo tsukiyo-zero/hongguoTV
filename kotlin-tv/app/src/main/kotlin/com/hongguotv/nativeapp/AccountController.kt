@@ -127,6 +127,44 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     private var profile: CloudProfile? = null
     private var history = emptyList<CloudProgress>()
     private var historyLoaded = false
+    private var nextHistory: CloudAccountClient.HistoryCursor? = null
+    private val historyCallbacks = mutableListOf<(Throwable?) -> Unit>()
+    private var appendingHistory = false
+    var historyLimited = false
+        private set
+    val historyAvailable get() = signedIn && nextHistory != null && !refreshingHistory
+
+    private fun resetHistoryPages() {
+        historyCallbacks.clear()
+        nextHistory = null
+        appendingHistory = false
+        historyLimited = false
+    }
+
+    fun appendHistory(done: (Throwable?) -> Unit) {
+        val account = credentials ?: return
+        val cursor = nextHistory ?: return
+        if (closed || refreshingHistory) return
+        historyCallbacks += done
+        if (appendingHistory) return
+        appendingHistory = true
+        val token = generation
+        val seen = history.mapTo(HashSet()) { it.series.id }
+        historyWorker.execute {
+            val result = runCatching { client.historyPage(account, cursor, seen) }
+            main.post {
+                if (closed || token != generation) return@post
+                appendingHistory = false
+                result.onSuccess { batch ->
+                    history = (history + batch.items).distinctBy { it.series.id }
+                    nextHistory = batch.next
+                    historyLimited = batch.limited
+                    status = "已读取 ${history.size} 部云端观看记录"
+                }
+                historyCallbacks.toList().also { historyCallbacks.clear() }.forEach { it(result.exceptionOrNull()) }
+            }
+        }
+    }
     private val acceptedReservations = mutableSetOf<String>()
     private var favorites = FavoriteState()
     private val unconfirmedFavorites = mutableSetOf<String>()
@@ -428,7 +466,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         }
         val signed = credentials != null
         val choices =
-            if (signed) arrayOf("云端继续观看（最近 50 部）", "刷新账号和云端记录", "退出红果账号")
+            if (signed) arrayOf("云端继续观看（已加载）", "刷新账号和云端记录", "退出红果账号")
             else arrayOf("使用红果 App 扫码登录", "手机号 + 验证码登录")
         showDialog(
             AlertDialog.Builder(activity)
@@ -824,6 +862,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         credentials = next
         profile = account
         history = emptyList()
+        resetHistoryPages()
         historyLoaded = false
         favorites = FavoriteState()
         unconfirmedFavorites.clear()
@@ -1026,7 +1065,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
 
     private fun refresh(showResult: Boolean) {
         val account = credentials ?: return
-        if (refreshingHistory || busy || closed) return
+        if (refreshingHistory || appendingHistory || busy || closed) return
         refreshingHistory = true
         status = "正在读取账号观看历史…"
         val token = generation
@@ -1044,15 +1083,18 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     }
                 }
                 if (closed || token != generation) return@execute
-                client.history(account)
+                client.historyPage(account)
             }
             main.post {
                 if (closed || token != generation) return@post
                 refreshingHistory = false
-                result.onSuccess { rows ->
+                result.onSuccess { batch ->
+                    val rows = batch.items
+                    nextHistory = batch.next
+                    historyLimited = batch.limited
                     // 保留刷新期间刚上传的播放进度。
                     val updates = if (history === original) emptyList() else history.filter { it !in original }
-                    history = (updates + rows).distinctBy { it.series.id }.sortedByDescending { it.updatedAt }.take(50)
+                    history = (updates + rows).distinctBy { it.series.id }.sortedByDescending { it.updatedAt }
                     historyLoaded = true
                     status = "已读取 ${rows.size} 部云端观看记录"
                     if (showResult) {
@@ -1100,6 +1142,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         credentials = null
         profile = null
         history = emptyList()
+        resetHistoryPages()
         historyLoaded = false
         favorites = FavoriteState()
         unconfirmedFavorites.clear()
@@ -1126,7 +1169,6 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         history =
             (listOf(progress.copy(episodeCount = episodes)) +
                     history.filterNot { it.series.id == progress.series.id })
-                .take(50)
         changed()
         pending = progress to episodes
         lastProgress = pending

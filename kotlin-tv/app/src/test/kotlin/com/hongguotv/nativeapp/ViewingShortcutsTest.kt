@@ -40,9 +40,9 @@ class ViewingShortcutsTest {
             row.copy(position = 80000), row.copy(duration = 0, progressRate = 1.0),
             row.copy(duration = 0), row.copy(series = Series("1", "作品", badge = "更新至2集")))
         val states = rows.map { ViewingHint.cloud(it).finished }
-        assertEquals(listOf(true, false, false, false, true, false, false), states)
-        assertEquals(5, states.count(HistoryFilter.UNFINISHED::accepts))
-        assertEquals(2, states.count(HistoryFilter.FINISHED::accepts))
+        assertEquals(listOf(true, false, false, false, true, false, true), states)
+        assertEquals(4, states.count(HistoryFilter.UNFINISHED::accepts))
+        assertEquals(3, states.count(HistoryFilter.FINISHED::accepts))
     }
 
     @Test

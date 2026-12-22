@@ -20,7 +20,7 @@ internal data class ViewingHint(
     val updatedAt: Long,
     val finished: Boolean,
 ) {
-    val badge get() = if (finished) "整剧已看完" else "看到第 ${index + 1} 集"
+    val badge get() = if (finished && series.badge.contains("更新至")) "已追平" else if (finished) "整剧已看完" else "看到第 ${index + 1} 集"
 
     companion object {
         fun local(row: BackupProgress, marked: Boolean): ViewingHint {
@@ -37,7 +37,7 @@ internal data class ViewingHint(
                 row.duration < 10000 -> row.position >= row.duration
                 else -> row.duration - row.position <= minOf(3000L, row.duration / 50)
             }
-            val finished = !row.series.badge.contains("更新至") && total > 0 &&
+            val finished = total > 0 &&
                 row.episodeIndex + 1 == total && reachedEnd
             return ViewingHint(row.series, row.episodeIndex, row.position, row.updatedAt, finished)
         }

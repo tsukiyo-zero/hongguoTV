@@ -236,9 +236,12 @@ internal class ContinuousCatalogView(
             )
     }
 
+    var historyEnd: String? = null
+
     private fun paintStatus() {
         status.text =
             when {
+                !available && historyEnd != null -> "已显示 ${entries.size} 部 · $historyEnd"
                 entries.isEmpty() && !available -> "暂无结果，可切换分类或搜索词"
                 busy -> "已加载 ${entries.size} 部 · 正在加载…"
                 failed -> "加载失败$failureReason，已保留列表 · 按「重试加载」重试"
@@ -252,7 +255,7 @@ internal class ContinuousCatalogView(
                 else -> "加载更多"
             }
         next.visibility = if (available && (!remoteNavigation || failed)) VISIBLE else GONE
-        top.visibility = if (remoteNavigation) GONE else VISIBLE
+        top.visibility = if (remoteNavigation || entries.isEmpty()) GONE else VISIBLE
         grid.nextFocusDownId =
             if (remoteNavigation) {
                 if (failed) next.id else grid.id

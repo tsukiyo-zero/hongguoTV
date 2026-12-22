@@ -741,6 +741,7 @@ class MainActivity : Activity() {
         searchButton = null
         searchActions.clear()
         historyManage = null
+        historyNote = null
         rankRefresh = null
         rankSubtitle = null
         collectionBack = null
@@ -872,17 +873,18 @@ class MainActivity : Activity() {
     private fun accountCatalog() = isAccountHistory() || isAccountFavorites() || tab == 5
 
     private fun refreshAccountSection() {
-        if (isAccountHistory()) cloudAccount.refreshHistory()
+        if (isAccountHistory() && !cloudAccount.historyReady) cloudAccount.refreshHistory()
         if (isAccountFavorites()) {
             cloudAccount.refreshFavorites()
-            cloudAccount.refreshHistory()
+            if (!cloudAccount.historyReady) cloudAccount.refreshHistory()
         }
         if (tab == 5) {
             cloudAccount.refreshReservations()
-            cloudAccount.refreshHistory()
+            if (!cloudAccount.historyReady) cloudAccount.refreshHistory()
         }
     }
 
+    private var historyNote: TextView? = null
     private val historyFilters = mutableMapOf<Boolean, HistoryFilter>()
     private fun historyFilter() = historyFilters[isAccountHistory()] ?: HistoryFilter.ALL
 
@@ -1330,7 +1332,7 @@ class MainActivity : Activity() {
                     val labels = HistoryFilter.values().map { filter ->
                         "${filter.label} · ${states.count { filter.accepts(it) }} 部"
                     }
-                    tvTools.choose(if (source) "账户历史 · 最近 50 部内" else "本机历史", labels, filterButton, {
+                    tvTools.choose(if (source) "账户历史 · 已加载记录" else "本机历史", labels, filterButton, {
                         historyFilters[source] = HistoryFilter.values()[it]
                         page = 1
                         catalogFocus = ""
@@ -1376,6 +1378,7 @@ class MainActivity : Activity() {
                                 },
                         ) {
                             if (!cloudAccount.signedIn) cloudAccount.show()
+                            else if (isAccountHistory()) cloudAccount.refreshHistory()
                             else refreshAccountSection()
                         }
                         .apply { nextFocusUpId = nav[tab].id }
@@ -1421,11 +1424,14 @@ class MainActivity : Activity() {
                         isAccountFavorites() ->
                             "${cloudAccount.accountLabel} · ${cloudAccount.favoriteState().message}\n与手机红果同步；长按剧集可管理账户收藏"
                         isAccountHistory() ->
-                            "${cloudAccount.accountLabel} · ${cloudAccount.historyStatus}\n显示当前账号最近 50 部云端记录，续播使用账号进度"
+                            "${cloudAccount.accountLabel} · ${cloudAccount.historyStatus}\n向下浏览加载更多，筛选数量按已加载记录统计"
                         isLocalHistory() -> "只保存在这台电视，管理和清空不影响账户历史"
                         else -> "只保存在这台电视，不自动上传或合并到账户收藏"
                     }
-                container.addView(text(note, 13f, muted).apply { setPadding(0, 0, 0, dp(6)) })
+                container.addView(text(note, 13f, muted).apply {
+                    if (isAccountHistory()) historyNote = this
+                    setPadding(0, 0, 0, dp(6))
+                })
             }
             if (tab == 5) {
                 val state = cloudAccount.reservationState(reservationOnline)
@@ -1612,6 +1618,10 @@ class MainActivity : Activity() {
         selectionPreview = preview
         body.addView(preview)
         if (tab == 4 && catalog.isEmpty()) preview.visibility = View.GONE
+        if (tab == 4 && (catalog.isNotEmpty() || cloudAccount.historyAvailable && isAccountHistory())) {
+            renderHistory(body, preview, focusNav)
+            return
+        }
         val scroll =
             ScrollView(this).apply {
                 isFillViewport = false
@@ -1998,6 +2008,71 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun renderHistory(body: LinearLayout, preview: SeriesPreview, focusNav: Boolean) {
+        val remote = isAccountHistory()
+        val upper = sourceButtons[if (remote) 1 else 0]
+        continuousKey = "history:${cloudAccount.historyScope}:$remote:${historyFilter()}"
+        lateinit var browser: ContinuousCatalogView
+        fun endLabel() = when {
+            remote && cloudAccount.historyLimited -> "服务未返回更多不同记录"
+            catalog.isEmpty() -> "暂无符合筛选条件的记录"
+            else -> "已全部加载"
+        }
+        fun loadOlder() {
+            cloudAccount.appendHistory { problem ->
+                if (continuousCatalog !== browser) return@appendHistory
+                if (problem != null) {
+                    browser.fail(problem)
+                    return@appendHistory
+                }
+                historyNote?.text = "${cloudAccount.accountLabel} · ${cloudAccount.historyStatus}\n向下浏览加载更多，筛选数量按已加载记录统计"
+                val previous = catalog.size
+                catalog = localItems()
+                if (catalog.size == previous && cloudAccount.historyAvailable) {
+                    loadOlder()
+                    return@appendHistory
+                }
+                browser.historyEnd = endLabel()
+                browser.append(catalog.drop(previous), cloudAccount.historyAvailable)
+                if (previous == 0) {
+                    preview.visibility = if (catalog.isEmpty()) View.GONE else View.VISIBLE
+                    sourceButtons.forEach { it.nextFocusDownId = if (catalog.isEmpty()) it.id else browser.grid.id }
+                    if (catalog.isNotEmpty()) browser.next.nextFocusUpId = browser.grid.id
+                }
+            }
+        }
+        browser = ContinuousCatalogView(this, 6, upper, { item, recycled ->
+            val card = recycled as? CatalogPosterCard ?: CatalogPosterCard(this)
+            val hint = if (remote) cloudAccount.progress(item.id)?.let { ViewingHint.cloud(it) }
+                else library.progress(item.id)?.let { ViewingHint.local(it, library.watched(item.id)) }
+            card.show(item, progressText = hint?.let { "第 ${it.index + 1} 集 · ${formatTime(it.position)}" }.orEmpty())
+            loadCover(card.image, item.cover)
+            card
+        }, { item ->
+            catalogFocus = item.id
+            preview.show(item, selectionStatus(item))
+        }, { item ->
+            catalogFocus = item.id
+            openDetail(item, true, cloudProgress = if (remote) cloudAccount.progress(item.id) else null)
+        }, { item, anchor ->
+            catalogFocus = item.id
+            quickActions(item, anchor)
+        }, ::loadOlder)
+        continuousCatalog = browser
+        body.addView(browser, lp(-1, 0).apply { weight = 1f })
+        val position = catalogFocus.takeIf { it.isNotBlank() }?.let { id ->
+            continuousPositions[continuousKey]?.takeIf { it.id == id } ?: ContinuousCatalogView.Position(id, 0)
+        }
+        val available = remote && cloudAccount.historyAvailable
+        browser.historyEnd = endLabel()
+        browser.show(catalog, available, position)
+        sourceButtons.forEach { it.nextFocusDownId = if (catalog.isEmpty()) browser.next.id else browser.grid.id }
+        browser.next.nextFocusUpId = if (catalog.isEmpty()) upper.id else browser.grid.id
+        if (focusNav) nav[tab].requestFocus()
+        else if (catalog.isEmpty()) upper.requestFocus() else browser.enter()
+        if (available && catalog.size < 6) browser.requestMore(false)
+    }
+
     private fun renderContinuousDiscovery(
         body: LinearLayout,
         focusNav: Boolean,
@@ -2265,6 +2340,10 @@ class MainActivity : Activity() {
         if (home != null) {
             home.updateShelves(homeShelves(), requestFocus = true)
             home.refreshSelection()
+            return
+        }
+        if (tab == 4) {
+            showCatalog()
             return
         }
         if (removed && (localCatalog() || tab == 0)) {
