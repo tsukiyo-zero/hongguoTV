@@ -21,7 +21,6 @@ import android.view.*
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.media3.common.*
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -176,7 +175,7 @@ class MainActivity : Activity() {
     private var libraryLoadError: Throwable? = null
     private var workScope: RequestScope? = null
     private var workJob: java.util.concurrent.Future<*>? = null
-    private var playerListener: Player.Listener? = null
+    private val playbackLifecycle = PlaybackLifecycle()
     private lateinit var playbackTitle: TextView
     private var directPlayback = false
     private var collection: String? = null
@@ -3085,8 +3084,7 @@ class MainActivity : Activity() {
             tvTools.close()
             episodePanel?.dismiss()
             episodePanel = null
-            playerListener?.let { player?.removeListener(it) }
-            playerListener = null
+            playbackLifecycle.detach()
             player?.stop()
             player?.clearMediaItems()
             video?.close()
@@ -3318,8 +3316,7 @@ class MainActivity : Activity() {
                         reused = reuse,
                         startedAt = playbackStarted,
                     )
-                playerListener = listener
-                p.addListener(listener)
+                playbackLifecycle.listen(p, listener)
                 val source = episodeSource(remote, requestedId)
                 p.setMediaSource(source)
                 p.seekTo(position.coerceAtLeast(0))
@@ -3890,10 +3887,8 @@ class MainActivity : Activity() {
             reusableRelayWait = null
             relayReuseForFailure = null
             episodeDuration = relayEpisodePosition(relayBaseOffsetMs, p.duration.coerceAtLeast(0))
-            playerListener?.let { p.removeListener(it) }
             val relayListener = createRelayListener(p, ticket, data)
-            playerListener = relayListener
-            p.addListener(relayListener)
+            playbackLifecycle.listen(p, relayListener)
             startRelaySpeedWatch(ticket)
             android.util.Log.i(
                 "HongguoTV",
@@ -3952,7 +3947,6 @@ class MainActivity : Activity() {
             currentRendition = null
             currentTiers = emptyList()
             episodeDuration = p.duration.coerceAtLeast(0)
-            playerListener?.let { p.removeListener(it) }
             val directListener =
                 createDirectListener(
                     p = p,
@@ -3962,8 +3956,7 @@ class MainActivity : Activity() {
                     reused = true,
                     startedAt = android.os.SystemClock.elapsedRealtime(),
                 )
-            playerListener = directListener
-            p.addListener(directListener)
+            playbackLifecycle.listen(p, directListener)
             android.util.Log.i(
                 "HongguoTV",
                 "Playback queue transition from relay episode=${episodeIndex+1}",
@@ -4308,25 +4301,11 @@ class MainActivity : Activity() {
     private fun ensurePlayer(): ExoPlayer =
         player
             ?: run {
-                val load =
-                    DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(15000, 30000, 1000, 2000)
-                        .setTargetBufferBytes(12 * 1024 * 1024)
-                        .build()
                 val mode = DecoderMode.read(decoderPrefs)
-                val renderers = playbackRenderersFactory(this, mode)
-                ExoPlayer.Builder(this, renderers).setLoadControl(load).build().also {
+                playbackLifecycle.create(this, mode).also {
                     playerDecoderMode = mode
                     player = it
                     playerView?.player = it
-                    it.setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(C.USAGE_MEDIA)
-                            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                            .build(),
-                        true,
-                    )
-                    it.setHandleAudioBecomingNoisy(true)
                     it.addAnalyticsListener(playbackDriftListener(it))
                 }
             }
@@ -4984,12 +4963,10 @@ class MainActivity : Activity() {
         relayCurrentStartPosition = position
         relayCurrentCompleted = false
         // 正式路径监听器可能仍挂着（硬解失败路径），换上伴机专用监听避免双重处理。
-        playerListener?.let { player?.removeListener(it) }
-        playerListener = null
+        playbackLifecycle.detach()
         val p = ensurePlayer()
         val relayListener = createRelayListener(p, ticket, data)
-        playerListener = relayListener
-        p.addListener(relayListener)
+        playbackLifecycle.listen(p, relayListener)
         startRelaySource(p, result.hlsUrl, requestedId, position, result.qualityLabel)
         startRelaySpeedWatch(ticket)
         android.util.Log.i(
@@ -6183,8 +6160,7 @@ class MainActivity : Activity() {
         relayBaseOffsetMs = 0L
         relayAnchorPending = false
         relayAnchorTargetMs = 0L
-        playerListener?.let { player?.removeListener(it) }
-        playerListener = null
+        playbackLifecycle.detach()
         video?.close()
         video = null
         playerView?.player = null
