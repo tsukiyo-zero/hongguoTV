@@ -1325,7 +1325,12 @@ class MainActivity : Activity() {
             if (tab == 4) {
                 filterButton = addButton(heading, "筛选 · ${historyFilter().label}") {
                     val source = isAccountHistory()
-                    tvTools.choose("观看历史", HistoryFilter.values().map { it.label }, filterButton, {
+                    val states = if (source) cloudAccount.historyRows().map { ViewingHint.cloud(it).finished }
+                    else library.history().map { ViewingHint.local(it, library.watched(it.series.id)).finished }
+                    val labels = HistoryFilter.values().map { filter ->
+                        "${filter.label} · ${states.count { filter.accepts(it) }} 部"
+                    }
+                    tvTools.choose(if (source) "账户历史 · 最近 50 部内" else "本机历史", labels, filterButton, {
                         historyFilters[source] = HistoryFilter.values()[it]
                         page = 1
                         catalogFocus = ""
@@ -1606,6 +1611,7 @@ class MainActivity : Activity() {
         val preview = SeriesPreview(this)
         selectionPreview = preview
         body.addView(preview)
+        if (tab == 4 && catalog.isEmpty()) preview.visibility = View.GONE
         val scroll =
             ScrollView(this).apply {
                 isFillViewport = false

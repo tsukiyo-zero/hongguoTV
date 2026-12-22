@@ -66,6 +66,7 @@ data class CloudProgress(
     val duration: Long,
     val updatedAt: Long,
     val episodeCount: Int = 0,
+    val progressRate: Double? = null,
 )
 
 internal class EmptyAccountResponseException(val detail: String) :
@@ -524,7 +525,8 @@ class CloudAccountClient(private val http: OkHttpClient) {
                         row.optLong("current_play_time").coerceAtLeast(0),
                         row.optLong("current_total_time").coerceAtLeast(0),
                         stamp,
-                        row.optInt("episode_count").coerceAtLeast(0),
+                        EpisodeSummary.total(episodeBadge(row)),
+                        row.optDouble("progress_rate").takeIf { it in 0.0..1.0 },
                     )
                 }
                 .distinctBy { it.series.id }

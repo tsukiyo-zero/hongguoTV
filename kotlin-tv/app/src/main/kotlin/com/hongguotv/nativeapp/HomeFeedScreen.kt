@@ -80,6 +80,7 @@ internal class HomeFeedScreen(
     private var healAttempts = 0
     private val stage = FrameLayout(activity)
     private var resumeTarget: Series? = null
+    private val refreshButton: TextView
     private val resumeButton = button("") {
         resumeTarget?.let {
             remember()
@@ -175,6 +176,15 @@ internal class HomeFeedScreen(
             b.nextFocusLeftId = typeChoices.getOrNull(i - 1)?.id ?: b.id
             b.nextFocusRightId = typeChoices.getOrNull(i + 1)?.id ?: b.id
         }
+        refreshButton = refresh
+        types.addView(resumeButton.apply {
+            setSingleLine()
+            ellipsize = TextUtils.TruncateAt.END
+            nextFocusLeftId = refresh.id
+            nextFocusUpId = nav.last().id
+            nextFocusRightId = id
+            nextFocusDownId = stage.id
+        }, lp(0, dp(40)).apply { weight = 2f })
         addView(types, lp(-1, dp(48)))
         val content = LinearLayout(activity)
         stage.isFocusable = true
@@ -222,14 +232,6 @@ internal class HomeFeedScreen(
         intro.maxLines = 6
         intro.ellipsize = TextUtils.TruncateAt.END
         info.addView(intro, lp(-1, 0).apply { weight = 1f })
-        info.addView(resumeButton.apply {
-            maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            nextFocusLeftId = stage.id
-            nextFocusUpId = nav[0].id
-            nextFocusRightId = id
-            nextFocusDownId = id
-        }, lp(-1, -2))
         info.addView(
             label("↑ ↓  换一部\n确定  打开操作\n返回  顶部导航", 13f, TvStyle.muted).apply {
                 setLineSpacing(dp(6).toFloat(), 1f)
@@ -390,9 +392,11 @@ internal class HomeFeedScreen(
         if (resumeButton.hasFocus() && hint == null) stage.requestFocus()
         resumeTarget = hint?.series
         resumeButton.visibility = if (hint == null) View.GONE else View.VISIBLE
+        refreshButton.nextFocusRightId = if (hint == null) refreshButton.id else resumeButton.id
         stage.nextFocusRightId = if (hint == null) stage.id else resumeButton.id
         if (hint != null) {
-            resumeButton.text = "继续观看 · ${hint.badge}\n${hint.series.title}"
+            resumeButton.text = "续看 · 第 ${hint.index + 1} 集  ${hint.series.title}"
+            resumeButton.contentDescription = resumeButton.text
         }
     }
 

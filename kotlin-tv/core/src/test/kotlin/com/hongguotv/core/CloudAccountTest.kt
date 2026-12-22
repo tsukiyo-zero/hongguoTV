@@ -26,6 +26,16 @@ class CloudAccountTest {
             .build()
 
     @Test
+    fun historyReadsEpisodeCountAliasesAndFractionalRate() {
+        val rows = JSONArray("""[{"series_id":"123","vid":"456","vid_index":2,"episode_cnt":2,"progress_rate":"0.99"},
+            {"series_id":"124","vid":"457","drama_chapter_number":5,"progress_rate":42}]""")
+        val parsed = CloudAccountClient.parseProgress(rows)
+        assertEquals(listOf(2, 5), parsed.map { it.episodeCount })
+        assertEquals(0.99, parsed.first().progressRate!!, 0.001)
+        assertNull(parsed.last().progressRate)
+    }
+
+    @Test
     fun accountSessionRoundTripsWithoutExposingCredentialsInToString() {
         assertEquals(credentials, AccountCredentials.fromJson(credentials.toJson()))
         assertFalse(credentials.toString().contains("test-only"))

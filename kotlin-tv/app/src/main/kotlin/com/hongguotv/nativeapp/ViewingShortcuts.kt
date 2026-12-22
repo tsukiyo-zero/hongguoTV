@@ -31,8 +31,14 @@ internal data class ViewingHint(
 
         fun cloud(row: CloudProgress): ViewingHint {
             val total = maxOf(row.episodeCount, EpisodeSummary.total(row.series.badge))
-            val finished = !row.series.badge.contains("更新至") && total > 0 && row.episodeIndex + 1 == total &&
-                row.duration > 0 && row.position >= row.duration
+            // 末集的最后一次上报可能略早于播放结束。缺少时长时才使用云端比例。
+            val reachedEnd = when {
+                row.duration <= 0 -> (row.progressRate ?: 0.0) >= 0.98
+                row.duration < 10000 -> row.position >= row.duration
+                else -> row.duration - row.position <= minOf(3000L, row.duration / 50)
+            }
+            val finished = !row.series.badge.contains("更新至") && total > 0 &&
+                row.episodeIndex + 1 == total && reachedEnd
             return ViewingHint(row.series, row.episodeIndex, row.position, row.updatedAt, finished)
         }
 

@@ -485,6 +485,10 @@ class HomeFeedScreenTest {
             stage.requestFocus()
             screen.refreshAccountLabel()
             assertTrue(stage.hasFocus())
+            val refresh = get(screen, "refreshButton") as View
+            assertSame(refresh.parent, button.parent)
+            assertEquals(button.id, refresh.nextFocusRightId)
+            assertEquals(stage.id, button.nextFocusDownId)
             assertEquals(button.id, stage.nextFocusRightId)
             assertTrue(button.text.contains("第 4 集"))
             button.requestFocus()

@@ -34,6 +34,18 @@ class ViewingShortcutsTest {
     }
 
     @Test
+    fun recentCloudHistoryPartitionsWithoutLosingRows() {
+        val row = CloudProgress(Series("1", "作品"), "2", 1, 89000, 90000, 11, 2)
+        val rows = listOf(row, row.copy(episodeIndex = 0), row.copy(episodeCount = 0),
+            row.copy(position = 80000), row.copy(duration = 0, progressRate = 1.0),
+            row.copy(duration = 0), row.copy(series = Series("1", "作品", badge = "更新至2集")))
+        val states = rows.map { ViewingHint.cloud(it).finished }
+        assertEquals(listOf(true, false, false, false, true, false, false), states)
+        assertEquals(5, states.count(HistoryFilter.UNFINISHED::accepts))
+        assertEquals(2, states.count(HistoryFilter.FINISHED::accepts))
+    }
+
+    @Test
     fun seekStepsAndFeedback() {
         assertEquals(10000L, SeekSteps.millis(99, 0))
         assertEquals(5000L, SeekSteps.millis(5, 0))
