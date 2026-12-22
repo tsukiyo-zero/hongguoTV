@@ -63,15 +63,11 @@ class MainActivity : Activity() {
     // 下一集伴机预创建槽：与当前播放会话隔离，避免自动连播等待新会话创建。
     private val nextRelaySlot =
         NextRelaySlot({ android.os.SystemClock.elapsedRealtime() })
-    @Volatile private var nextRelayKey = ""
-    private var relayPrefetchAttempts = 0
-    private var relayPrefetchAttemptAt = 0L
+    private var prefetchSchedule = PrefetchSchedule()
     // 当前伴机会话是否已转码完成：完成后伴机 CPU 空闲，可提前预创建下一集。
     @Volatile private var relayCurrentCompleted = false
     // 预加载 worker 正在为哪一集执行伴机预创建；用于速度警告抑制。
     @Volatile private var relayPrefetchActiveKey = ""
-    // 直连预取常规次数耗尽后，是否已在末尾窗口执行最终重试。
-    private var prefetchFinalAttemptDone = false
     // 已加入播放器队列的下一集伴机会话。
     private var queuedRelay: NextRelaySession? = null
     private var queuedRelayEpisode = -1
@@ -193,8 +189,6 @@ class MainActivity : Activity() {
     private val scrollPositions = mutableMapOf<String, Int>()
     private val catalogCards = linkedMapOf<String, View>()
     private val cardImages = linkedMapOf<String, Pair<ImageView, String>>()
-    private var prefetchAttemptAt = 0L
-    private var prefetchAttempts = 0
     private val homeFeedState = DramaFeedState()
     private var homeFeed: HomeFeedScreen? = null
     private var homeFeedIdentity = ""
@@ -3047,7 +3041,7 @@ class MainActivity : Activity() {
             if (prefetched != null) prefetch.takeTransport() else null
         android.util.Log.i(
             "HongguoTV",
-            "Episode transition target=${selectedIndex+1} cached=${prefetched!=null} warmupAttempts=$prefetchAttempts warmupRunning=${prefetch.running}",
+            "Episode transition target=${selectedIndex+1} cached=${prefetched!=null} warmupAttempts=${prefetchSchedule.directAttempts} warmupRunning=${prefetch.running}",
         )
         saveProgress()
         library.flush()
@@ -3143,13 +3137,8 @@ class MainActivity : Activity() {
         if (!autoDowngrade) autoDowngrades = 0
         pausedForLifecycle = !autoplay
         player?.playWhenReady = requestedAutoplay
-        prefetchAttempts = 0
-        prefetchAttemptAt = 0
-        nextRelayKey = ""
-        relayPrefetchAttempts = 0
-        relayPrefetchAttemptAt = 0
+        prefetchSchedule = PrefetchSchedule()
         relayCurrentCompleted = false
-        prefetchFinalAttemptDone = false
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (!reuse) {
             root.removeAllViews()
@@ -3540,48 +3529,29 @@ class MainActivity : Activity() {
                 )
         )
             return
-        val relayNeeded = nextRelayKey == key
-        // 常规预取每集只保留首次 speculative 尝试；失败后等到末尾窗口再做一次
-        // non-speculative 重试（8 秒预算 + 身份轮换），避免短剧高频扫源触发空响应/限流。
-        val finalRetry =
-            !relayNeeded &&
-                prefetchAttempts >= 1 &&
-                !prefetchFinalAttemptDone &&
-                now - prefetchAttemptAt >= 5_000 &&
-                PrefetchPolicy.nearEnd(
-                    p.currentPosition,
-                    p.duration,
-                    p.playbackParameters.speed,
-                    PrefetchPolicy.FINAL_RETRY_WINDOW_MS,
-                )
-        val attemptsAllowed =
-            if (relayNeeded) {
-                relayPrefetchAttempts < 3 &&
-                    (relayPrefetchAttempts == 0 || now - relayPrefetchAttemptAt >= 10_000)
-            } else {
-                prefetchAttempts == 0 || finalRetry
-            }
+        // 捕获本集调度对象，旧任务的伴机回退不会影响下一集计数。
+        val schedule = prefetchSchedule
+        val attempt = schedule.next(key, now) {
+            PrefetchPolicy.nearEnd(
+                p.currentPosition, p.duration, p.playbackParameters.speed,
+                PrefetchPolicy.FINAL_RETRY_WINDOW_MS,
+            )
+        } ?: return
+        val relayNeeded = attempt == PrefetchSchedule.Attempt.RELAY
+        val finalRetry = attempt == PrefetchSchedule.Attempt.FINAL
         if (
-            !attemptsAllowed ||
-                connectivity.isActiveNetworkMetered ||
+            connectivity.isActiveNetworkMetered ||
                 !networkAvailable()
         )
             return
         val metadataAhead = episodeLookahead(data.episodes, episodeIndex + 2)
         cancelPrefetch()
-        if (relayNeeded) {
-            relayPrefetchAttempts++
-            relayPrefetchAttemptAt = now
-        } else {
-            prefetchAttemptAt = now
-            prefetchAttempts++
-            if (finalRetry) {
-                prefetchFinalAttemptDone = true
-                android.util.Log.i(
-                    "HongguoTV",
-                    "Next episode final prefetch retry target=${episodeIndex + 2} nonSpeculative=true",
-                )
-            }
+        schedule.record(attempt, now)
+        if (finalRetry) {
+            android.util.Log.i(
+                "HongguoTV",
+                "Next episode final prefetch retry target=${episodeIndex + 2} nonSpeculative=true",
+            )
         }
         val ticket = preparedNext.begin(key)
         val relayTicket = nextRelaySlot.begin()
@@ -3640,9 +3610,7 @@ class MainActivity : Activity() {
                             RequestScope.ensureActive()
                             if (!relayStore.enabled) throw problem
                             // 下一集只能走伴机：记住该集并立即开始预创建会话，不等下一次轮询。
-                            nextRelayKey = key
-                            relayPrefetchAttempts = 1
-                            relayPrefetchAttemptAt = android.os.SystemClock.elapsedRealtime()
+                            schedule.fallback(key, android.os.SystemClock.elapsedRealtime())
                             android.util.Log.i(
                                 "HongguoTV",
                                 "Next episode direct unavailable; preparing relay session",
@@ -3813,12 +3781,7 @@ class MainActivity : Activity() {
         startPosition = 0
         playbackReady = p.playbackState == Player.STATE_READY
         readySince = android.os.SystemClock.elapsedRealtime()
-        prefetchAttempts = 0
-        prefetchAttemptAt = 0
-        nextRelayKey = ""
-        relayPrefetchAttempts = 0
-        relayPrefetchAttemptAt = 0
-        prefetchFinalAttemptDone = false
+        prefetchSchedule = PrefetchSchedule()
         relayFreshRecoveryUsed = false
         relayCurrentCompleted = false
         cancelRecovery()
@@ -4018,12 +3981,7 @@ class MainActivity : Activity() {
         playbackReady = p.playbackState == Player.STATE_READY
         episodeDuration = p.duration.coerceAtLeast(0)
         readySince = android.os.SystemClock.elapsedRealtime()
-        prefetchAttempts = 0
-        prefetchAttemptAt = 0
-        nextRelayKey = ""
-        relayPrefetchAttempts = 0
-        relayPrefetchAttemptAt = 0
-        prefetchFinalAttemptDone = false
+        prefetchSchedule = PrefetchSchedule()
         relayCurrentCompleted = false
         relayFreshRecoveryUsed = false
         cancelRecovery()
@@ -4109,12 +4067,7 @@ class MainActivity : Activity() {
         playbackReady = p.playbackState == Player.STATE_READY
         episodeDuration = relayEpisodePosition(relayBaseOffsetMs, p.duration.coerceAtLeast(0))
         readySince = android.os.SystemClock.elapsedRealtime()
-        prefetchAttempts = 0
-        prefetchAttemptAt = 0
-        nextRelayKey = ""
-        relayPrefetchAttempts = 0
-        relayPrefetchAttemptAt = 0
-        prefetchFinalAttemptDone = false
+        prefetchSchedule = PrefetchSchedule()
         relayFreshRecoveryUsed = false
         cancelRecovery()
         recovery.reset()
