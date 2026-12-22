@@ -3284,7 +3284,7 @@ class MainActivity : Activity() {
                             requestedId,
                             maxQuality,
                             CodecCapabilities::supports,
-                            metadataAhead = data.episodes.drop(selectedIndex + 1).take(2),
+                            metadataAhead = episodeLookahead(data.episodes, selectedIndex + 1),
                         ) {
                             it == null || CodecCapabilities.supports(it)
                         }

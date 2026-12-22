@@ -197,3 +197,7 @@ internal fun shouldAutoDowngrade(
     attempts < maxAttempts &&
         currentQuality > 0 &&
         tiers.any { it.quality in 1 until currentQuality }
+
+/** 仅读取接下来的两个标识，避免长剧开播时复制整个剩余列表。 */
+internal fun episodeLookahead(episodes: List<String>, start: Int): List<String> =
+    List((episodes.size - start).coerceIn(0, 2)) { episodes[start + it] }
