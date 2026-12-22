@@ -302,7 +302,7 @@ class MainActivity : Activity() {
     private fun retryPlayback() {
         if (foreground && screen == "player" && playError && autoRecovery) {
             if (!networkAvailable()) scheduleRecovery()
-            else if (!allowSlowRecovery && android.os.SystemClock.elapsedRealtime() >= playbackPreparationUntil) scheduleRecovery()
+            else if (recoveryDelay() == null) scheduleRecovery()
             else if (recovery.consume()) {
                 android.util.Log.i(
                     "HongguoTV",
@@ -3107,7 +3107,7 @@ class MainActivity : Activity() {
         if (!recovering) {
             recovery.reset()
             allowSlowRecovery = false
-            playbackPreparationUntil = android.os.SystemClock.elapsedRealtime() + 20_000
+            playbackPreparationUntil = android.os.SystemClock.elapsedRealtime() + RecoveryPolicy.PREPARATION_MS
             autoRecoveredPlay = false
         }
         autoRecovery = false
@@ -3267,8 +3267,9 @@ class MainActivity : Activity() {
         var usedPending = false
         work(
             {
-                val remaining = if (allowSlowRecovery) 20_000L else
-                    playbackPreparationUntil - android.os.SystemClock.elapsedRealtime()
+                val remaining = RecoveryPolicy.remainingMs(
+                    allowSlowRecovery, playbackPreparationUntil, android.os.SystemClock.elapsedRealtime(),
+                )
                 if (remaining <= 0) throw java.net.SocketTimeoutException("播放准备超时")
                 RequestScope.withDeadline(System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(remaining)) {
                     val prepared =
@@ -4164,10 +4165,14 @@ class MainActivity : Activity() {
             ) + diagnosticSuffix()
     }
 
+    private fun recoveryDelay() = RecoveryPolicy.delayMs(
+        recovery, allowSlowRecovery, playbackPreparationUntil, android.os.SystemClock.elapsedRealtime(),
+    )
+
     private fun scheduleRecovery() {
         if (!foreground || !playError || !autoRecovery || recoveryTimer.pending) return
-        if (!recovery.remaining || (!allowSlowRecovery &&
-            (recovery.slow || android.os.SystemClock.elapsedRealtime() >= playbackPreparationUntil))) {
+        val delay = recoveryDelay()
+        if (delay == null) {
             autoRecovery = false
             playbackText.text = (if (recovery.remaining)
                 "$lastPlaybackFailure\n快速恢复暂未成功，可立即重试、换集或选择继续等待。"
@@ -4184,9 +4189,6 @@ class MainActivity : Activity() {
                     diagnosticSuffix()
             return
         }
-        val plannedDelay = recovery.delayMillis ?: return
-        val delay = if (allowSlowRecovery) plannedDelay else minOf(plannedDelay,
-            (playbackPreparationUntil - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0))
         recoveryTimer.schedule(delay)
     }
 
@@ -5404,7 +5406,7 @@ class MainActivity : Activity() {
         flushPendingRelayStop()
         // 已稳定出画面后的新故障开启新的快速恢复窗口，不能沿用几分钟前的启动截止时间。
         if (!waitingForFirstFrame && !playError) {
-            playbackPreparationUntil = android.os.SystemClock.elapsedRealtime() + 20_000
+            playbackPreparationUntil = android.os.SystemClock.elapsedRealtime() + RecoveryPolicy.PREPARATION_MS
             allowSlowRecovery = false
             recovery.reset()
         }
