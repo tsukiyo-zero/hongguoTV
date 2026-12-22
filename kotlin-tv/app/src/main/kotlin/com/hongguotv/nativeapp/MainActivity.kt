@@ -495,7 +495,6 @@ class MainActivity : Activity() {
         root = FrameLayout(this).apply { background = TvVisual.backdrop(this@MainActivity) }
         setContentView(root)
         CodecCapabilities.init(this)
-        CodecCapabilities.logDeviceCapabilities()
         cloudAccount =
             AccountController(this) { remote ->
                 openDetail(remote.series, true, cloudProgress = remote)
@@ -580,6 +579,8 @@ class MainActivity : Activity() {
             )
         message(base(), "正在读取本机记录…")
         loadLibrary()
+        // 能力日志只用于诊断，优先提交首页任务，避免主线程枚举解码器。
+        io.execute(CodecCapabilities::logDeviceCapabilities)
     }
 
     private fun showLibraryError(problem: Throwable) {
