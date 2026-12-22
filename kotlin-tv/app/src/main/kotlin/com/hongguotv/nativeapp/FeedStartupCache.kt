@@ -5,7 +5,7 @@ import android.content.Context
 import com.hongguotv.core.CatalogPage
 import com.hongguotv.core.FeedStartupSnapshot
 
-/** One account scope, three sources; feed workers read pages, selected-work snapshots commit on UI. */
+/** 同一账号下按来源隔离推荐记录，展示进度立即写入内存。 */
 internal class FeedStartupCache(
     context: Context,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -19,9 +19,40 @@ internal class FeedStartupCache(
         private val lock = Any()
     }
 
+    // 连续刷剧时按来源合并快照。离开页面提前提交，不等待磁盘。
+    private val pending = mutableMapOf<String, String>()
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val flush = Runnable { flushDisplayed() }
+    private var pendingOwner: String? = null
+
+    fun stageDisplayed(identity: String, source: String, snapshot: String) {
+        if (snapshot.length > 64_000) return
+        synchronized(lock) {
+            owner(identity)
+            if (pending.isEmpty()) main.postDelayed(flush, 250L)
+            pendingOwner = identity
+            pending[source] = snapshot
+        }
+    }
+
+    fun flushDisplayed() {
+        synchronized(lock) {
+            main.removeCallbacks(flush)
+            if (pending.isEmpty()) return
+            if (prefs.getString("owner", null) == pendingOwner) {
+                val editor = prefs.edit()
+                pending.forEach { (source, snapshot) -> editor.putString("cursor:$source", snapshot) }
+                editor.apply()
+            }
+            pending.clear()
+        }
+    }
+
     private fun owner(identity: String) {
-        if (prefs.getString("owner", null) != identity)
+        if (prefs.getString("owner", null) != identity) {
+            pending.clear()
             prefs.edit().clear().putString("owner", identity).apply()
+        }
     }
 
     fun load(identity: String, source: String): CatalogPage? =
@@ -41,7 +72,7 @@ internal class FeedStartupCache(
         runCatching {
                 synchronized(lock) {
                     owner(identity)
-                    prefs.getString("cursor:$source", null)?.takeIf { it.length <= 64_000 }
+                    pending[source] ?: prefs.getString("cursor:$source", null)?.takeIf { it.length <= 64_000 }
                 }
             }
             .getOrNull()
@@ -50,9 +81,11 @@ internal class FeedStartupCache(
         runCatching {
             synchronized(lock) {
                 owner(identity)
-                // 用同步落盘：用户刷几部就强制退出时，apply 的异步写入可能还没落地就被杀掉了。
-                if (snapshot.length <= 64_000)
-                    prefs.edit().putString("cursor:$source", snapshot).commit()
+                // 内存立即可见，系统异步写盘，快速切换时允许跳过过时的写入。
+                if (snapshot.length <= 64_000) {
+                    pending.remove(source)
+                    prefs.edit().putString("cursor:$source", snapshot).apply()
+                }
             }
         }
     }
@@ -61,6 +94,7 @@ internal class FeedStartupCache(
     fun clearSource(identity: String, source: String) {
         synchronized(lock) {
             owner(identity)
+            pending.remove(source)
             if (!prefs.edit().remove(source).remove("cursor:$source").commit())
                 throw java.io.IOException("推荐记录重置失败，请重试")
         }

@@ -10,7 +10,6 @@ import com.hongguotv.core.*
 import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
@@ -61,6 +60,7 @@ class PlaybackQueueTest {
     private class QueuePlayer {
         val items = mutableListOf(MediaItem.Builder().setMediaId("101").build())
         val calls = mutableListOf<String>()
+        var state = Player.STATE_READY
         var index = 0
         val player =
             Proxy.newProxyInstance(
@@ -74,7 +74,7 @@ class PlaybackQueueTest {
                     "getCurrentMediaItemIndex" -> index
                     "getCurrentPosition" -> 0L
                     "getDuration" -> 90000L
-                    "getPlaybackState" -> Player.STATE_READY
+                    "getPlaybackState" -> state
                     "getPlaybackParameters" -> PlaybackParameters(1f)
                     "getPlayWhenReady",
                     "isPlaying" -> true
@@ -153,6 +153,20 @@ class PlaybackQueueTest {
             set(activity, "foreground", false)
             controller.destroy()
         }
+    }
+
+    @Test fun seasonSettingHintOnlyAtEndOfFinalEpisode() = fixture { activity, fake, library, _ ->
+        library.seasonAutoplay = false
+        fake.state = Player.STATE_ENDED
+        val status = get(activity, "playbackText") as TextView
+        invoke(activity, "updatePlaybackText")
+        assertFalse(status.text.contains("跨季"))
+        set(activity, "episodeIndex", 2)
+        invoke(activity, "updatePlaybackText")
+        assertTrue(status.text.contains("跨季自动连播未开启"))
+        library.seasonAutoplay = true
+        invoke(activity, "updatePlaybackText")
+        assertFalse(status.text.contains("未开启"))
     }
 
     @Test
@@ -242,8 +256,7 @@ class PlaybackQueueTest {
     @Test
     fun relayPlaybackCanQueueDirectNextSource() =
         fixture { activity, fake, library, _ ->
-            set(activity, "relaySessionId", "sid-relay")
-            set(activity, "relayRequestId", "sid-relay")
+            (get(activity, "relaySession") as RelaySessionState).replace("sid-relay", "sid-relay", null)
             invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
             assertEquals(listOf("101", "102"), fake.items.map { it.mediaId })
             assertNotNull(get(activity, "queuedNext"))
@@ -285,10 +298,7 @@ class PlaybackQueueTest {
                 }
             try {
                 assertTrue(started.await(5, TimeUnit.SECONDS))
-                set(activity, "prefetchedFor", key)
-                set(activity, "prefetchJob", job)
-                set(activity, "prefetchScope", scope)
-                set(activity, "prefetchHttp", http)
+                (get(activity, "prefetch") as EpisodePrefetch).start(key, scope, http) { job }
                 set(activity, "playerView", PlayerView(activity))
                 set(activity, "hud", LinearLayout(activity))
                 set(activity, "playbackText", TextView(activity))
@@ -300,7 +310,7 @@ class PlaybackQueueTest {
                     job.isCancelled,
                 )
                 finish.countDown()
-                (get(activity, "workJob") as Future<*>).get(5, TimeUnit.SECONDS)
+                checkNotNull((get(activity, "pageWork") as PageWork).workJob).get(5, TimeUnit.SECONDS)
                 ShadowLooper.idleMainLooper()
                 invoke(activity, "playbackFirstFrame")
                 assertEquals(android.view.View.GONE, (get(activity, "hud") as LinearLayout).visibility)
@@ -380,10 +390,7 @@ class PlaybackQueueTest {
                 }
             try {
                 assertTrue(started.await(5, TimeUnit.SECONDS))
-                set(activity, "prefetchedFor", key)
-                set(activity, "prefetchJob", job)
-                set(activity, "prefetchScope", RequestScope())
-                set(activity, "prefetchHttp", http)
+                (get(activity, "prefetch") as EpisodePrefetch).start(key, RequestScope(), http) { job }
                 set(activity, "playerView", PlayerView(activity))
                 set(activity, "hud", LinearLayout(activity))
                 set(activity, "playbackText", TextView(activity))
@@ -392,7 +399,7 @@ class PlaybackQueueTest {
                 assertFalse(job.isCancelled)
                 invoke(activity, "invalidatePage")
                 assertTrue(job.isCancelled)
-                assertNull(get(activity, "promotedPreparation"))
+                assertNull((get(activity, "prefetch") as EpisodePrefetch).promotedPreparation)
                 finish.countDown()
                 worker.submit {}.get(5, TimeUnit.SECONDS)
                 (get(activity, "networkCleanup") as ExecutorService)
@@ -424,4 +431,21 @@ class PlaybackQueueTest {
             invoke(activity, "playbackFirstFrame")
             assertEquals(android.view.View.GONE, hud.visibility)
         }
+
+    @Test fun replacedRequestsCannotPublishOnSamePage() = fixture { activity, _, _, _ ->
+        val work = MainActivity::class.java.declaredMethods.single { it.name == "work" }
+            .apply { isAccessible = true }
+        val events = mutableListOf<String>()
+        fun submit(action: () -> Any) {
+            val done: (Any) -> Unit = { events.add(it.toString()) }
+            val failed: (Throwable) -> Unit = { events.add("failed") }
+            work.invoke(activity, action, done, failed)
+            checkNotNull((get(activity, "pageWork") as PageWork).workJob).get(5, TimeUnit.SECONDS)
+        }
+        submit { java.io.Closeable { events.add("closed") } }
+        submit { throw java.io.IOException("过期请求") }
+        submit { "latest" }
+        ShadowLooper.idleMainLooper()
+        assertEquals(listOf("closed", "latest"), events)
+    }
 }

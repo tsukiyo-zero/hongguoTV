@@ -30,7 +30,7 @@ object EpisodeSummary {
                 !account -> "暂无本机进度"
                 loading -> "账户进度读取中"
                 !ready -> "账户进度待刷新"
-                else -> "近50条无观看记录"
+                else -> "暂无已加载进度"
             }
         return "$count\n$progress"
     }

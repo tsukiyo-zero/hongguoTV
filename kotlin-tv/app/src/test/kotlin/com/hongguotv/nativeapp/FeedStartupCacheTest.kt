@@ -99,6 +99,31 @@ class FeedStartupCacheTest {
     }
 
     @Test
+    fun stagedSnapshotsCoalesceAndCannotUndoResetOrAccountSwitch() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val cache = FeedStartupCache(controller.get())
+            val reader = FeedStartupCache(controller.get())
+            cache.stageDisplayed("a", "recommend", "old")
+            cache.stageDisplayed("a", "recommend", "new")
+            assertEquals("new", cache.loadCursor("a", "recommend"))
+            assertNull(reader.loadCursor("a", "recommend"))
+            cache.flushDisplayed()
+            assertEquals("new", reader.loadCursor("a", "recommend"))
+            cache.stageDisplayed("a", "recommend", "stale")
+            cache.clearSource("a", "recommend")
+            cache.flushDisplayed()
+            assertNull(reader.loadCursor("a", "recommend"))
+            cache.stageDisplayed("a", "recommend", "stale")
+            reader.saveCursor("b", "recommend", "other")
+            cache.flushDisplayed()
+            assertEquals("other", reader.loadCursor("b", "recommend"))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun displayedWorkIsSavedToItsOwnCursorAndSourceEvenAfterSwitchingBack() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val cache = FeedStartupCache(controller.get()) { 1000L }

@@ -10,6 +10,21 @@ import com.hongguotv.core.Rendition
 import com.hongguotv.core.VideoTracks
 import okhttp3.OkHttpClient
 
+// 优先识别包装异常内的网络原因，避免把底层地址直接显示在电视上。
+internal fun networkErrorText(error: Throwable): String? {
+    for (cause in generateSequence(error) { it.cause }.take(8)) {
+        when (cause) {
+            is java.net.UnknownHostException -> return "无法解析服务地址，请检查网络（NET-01）"
+            is java.net.NoRouteToHostException -> return "网络不可达，请检查连接（NET-02）"
+            is java.net.ConnectException -> return "无法连接服务，请稍后重试（NET-03）"
+            is java.net.SocketTimeoutException -> return "网络请求超时，请重试（NET-04）"
+            is java.io.InterruptedIOException ->
+                if (cause.message in setOf("timeout", "deadline reached")) return "网络请求超时，请重试（NET-04）"
+        }
+    }
+    return null
+}
+
 /** 只展示已知错误类别，不把响应正文、媒体地址或查询凭据带到界面和日志。 */
 internal fun playbackFailureSummary(problem: Throwable, decoderMode: DecoderMode = DecoderMode.AUTO): String {
     val causes = generateSequence(problem) { it.cause }.take(8).toList()
@@ -182,3 +197,7 @@ internal fun shouldAutoDowngrade(
     attempts < maxAttempts &&
         currentQuality > 0 &&
         tiers.any { it.quality in 1 until currentQuality }
+
+/** 仅读取接下来的两个标识，避免长剧开播时复制整个剩余列表。 */
+internal fun episodeLookahead(episodes: List<String>, start: Int): List<String> =
+    List((episodes.size - start).coerceIn(0, 2)) { episodes[start + it] }

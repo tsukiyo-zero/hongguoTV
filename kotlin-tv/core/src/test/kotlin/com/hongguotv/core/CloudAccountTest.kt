@@ -26,6 +26,16 @@ class CloudAccountTest {
             .build()
 
     @Test
+    fun historyReadsEpisodeCountAliasesAndFractionalRate() {
+        val rows = JSONArray("""[{"series_id":"123","vid":"456","vid_index":2,"episode_cnt":2,"progress_rate":"0.99"},
+            {"series_id":"124","vid":"457","drama_chapter_number":5,"progress_rate":42}]""")
+        val parsed = CloudAccountClient.parseProgress(rows)
+        assertEquals(listOf(2, 5), parsed.map { it.episodeCount })
+        assertEquals(0.99, parsed.first().progressRate!!, 0.001)
+        assertNull(parsed.last().progressRate)
+    }
+
+    @Test
     fun accountSessionRoundTripsWithoutExposingCredentialsInToString() {
         assertEquals(credentials, AccountCredentials.fromJson(credentials.toJson()))
         assertFalse(credentials.toString().contains("test-only"))
@@ -75,6 +85,66 @@ class CloudAccountTest {
             assertFalse(message.contains(credentials.deviceId))
             assertFalse(message.contains("https://"))
         }
+    }
+
+    @Test
+    fun historyContinuesByCursorWithoutFetchingDuplicateDetails() {
+        val client = CloudAccountClient(http { request ->
+            if (request.url.encodedPath.contains("read_progress")) {
+                if (request.url.queryParameter("cursor") == null)
+                    """{"code":0,"video_data":[{"series_id":"101","vid":"201"}],"next_cursor":"abc","has_more":true}"""
+                else {
+                    assertEquals("abc", request.url.queryParameter("cursor"))
+                    """{"code":0,"video_data":[{"series_id":"101","vid":"201"},{"series_id":"102","vid":"202"}],"has_more":false}"""
+                }
+            } else {
+                assertFalse(request.url.queryParameter("book_id")!!.contains(","))
+                """{"code":0,"data":[]}"""
+            }
+        })
+        val first = client.historyPage(credentials)
+        val next = client.historyPage(credentials, first.next!!, setOf("101"))
+        assertEquals("102", next.items.single().series.id)
+        assertNull(next.next)
+        assertFalse(next.limited)
+    }
+
+    @Test
+    fun historyFindsFiftyFirstSeriesWhenOffsetIsIgnored() {
+        val rows = (101..150).joinToString(",") { """{"series_id":"$it","vid":"201"}""" }
+        val client = CloudAccountClient(http { request ->
+            if (request.url.encodedPath.contains("read_progress")) {
+                if (request.url.queryParameter("limit") == "100")
+                    """{"code":0,"video_data":[$rows,{"series_id":"151","vid":"251"}]}"""
+                else """{"code":0,"video_data":[$rows]}"""
+            } else {
+                assertTrue(request.url.queryParameter("book_id")!!.split(",").size <= 50)
+                """{"code":0,"data":[]}"""
+            }
+        })
+        val first = client.historyPage(credentials)
+        val next = client.historyPage(credentials, first.next!!, first.items.map { it.series.id }.toSet())
+        assertEquals("151", next.items.single().series.id)
+        assertNull(next.next)
+        assertFalse(next.limited)
+    }
+
+    @Test
+    fun historyStopsWhenServerRepeatsFirstFifty() {
+        val rows = (101..150).joinToString(",") { """{"series_id":"$it","vid":"201"}""" }
+        var calls = 0
+        val client = CloudAccountClient(http { request ->
+            if (request.url.encodedPath.contains("read_progress")) {
+                calls++
+                """{"code":0,"video_data":[$rows]}"""
+            } else """{"code":0,"data":[]}"""
+        })
+        val first = client.historyPage(credentials)
+        assertEquals(50, first.items.size)
+        val next = client.historyPage(credentials, first.next!!, first.items.map { it.series.id }.toSet())
+        assertEquals(3, calls)
+        assertTrue(next.limited)
+        assertNull(next.next)
     }
 
     @Test

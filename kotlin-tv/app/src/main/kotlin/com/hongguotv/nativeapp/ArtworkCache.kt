@@ -6,13 +6,18 @@ import java.security.MessageDigest
 
 /** Public artwork only, bounded to 24 MiB. All calls run on the image workers. */
 class ArtworkCache(private val directory: File) {
-    private fun file(url: String) =
-        File(
-            directory,
-            MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") {
-                "%02x".format(it)
-            },
-        )
+    private fun file(url: String): File {
+        val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray())
+        val digits = "0123456789abcdef"
+        val name = buildString(64) {
+            for (byte in digest) {
+                val value = byte.toInt() and 255
+                append(digits[value ushr 4])
+                append(digits[value and 15])
+            }
+        }
+        return File(directory, name)
+    }
 
     @Synchronized
     fun get(url: String): ByteArray? =
@@ -38,9 +43,12 @@ class ArtworkCache(private val directory: File) {
             val temp = File(directory, "${dest.name}.tmp")
             temp.writeBytes(bytes)
             if (!temp.renameTo(dest)) temp.delete()
-            val files = directory.listFiles().orEmpty().sortedByDescending { it.lastModified() }
+            // 每个文件只查一次修改时间，避免排序比较时重复访问文件系统。
+            val files = directory.listFiles().orEmpty()
+                .map { it to it.lastModified() }
+                .sortedByDescending { it.second }
             var size = 0L
-            files.forEachIndexed { index, f ->
+            files.forEachIndexed { index, (f, _) ->
                 size += f.length()
                 if (size > 24 * 1024 * 1024 || index >= 100) f.delete()
             }

@@ -22,7 +22,7 @@ object CodecCapabilities {
     private var playbackPrefs: SharedPreferences? = null
     private val hardwareByMime = HashMap<String, Boolean>()
     private val verdicts = HashMap<String, Boolean>()
-    @Volatile private var logged = false
+    private val logged = java.util.concurrent.atomic.AtomicBoolean()
 
     @Synchronized
     fun init(context: Context) {
@@ -190,8 +190,7 @@ object CodecCapabilities {
     fun learnedCount() = lessons.values.sumOf { it.size() }
 
     fun logDeviceCapabilities() {
-        if (logged) return
-        logged = true
+        if (!logged.compareAndSet(false, true)) return
         val lines =
             runCatching {
                     MediaCodecList(MediaCodecList.REGULAR_CODECS)

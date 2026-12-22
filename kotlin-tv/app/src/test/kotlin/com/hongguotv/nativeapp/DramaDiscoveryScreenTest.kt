@@ -6,7 +6,6 @@ import android.widget.EditText
 import android.widget.TextView
 import com.hongguotv.core.*
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import okhttp3.*
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -39,7 +38,7 @@ class DramaDiscoveryScreenTest {
         else if (view is TextView) listOf(view) else emptyList()
 
     private fun pump(activity: MainActivity) {
-        (get(activity, "workJob") as? Future<*>)?.get(5, TimeUnit.SECONDS)
+        (get(activity, "pageWork") as PageWork).workJob?.get(5, TimeUnit.SECONDS)
         ShadowLooper.idleMainLooper()
         layout(activity)
     }

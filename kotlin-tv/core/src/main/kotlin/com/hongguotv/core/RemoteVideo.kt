@@ -206,8 +206,11 @@ class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo) : Closea
      */
     fun trackInfo(): VideoTracks.Track? {
         if (!::prepared.isInitialized) return null
-        return VideoTracks.videoTrack(prepared.header)
+        return parsedTrack
     }
+
+    // 预取时已校验过的轨道随视频移交，切集时无需在主线程重新解析。
+    private val parsedTrack by lazy { VideoTracks.videoTrack(prepared.header) }
 
     override fun close() {
         synchronized(calls) {

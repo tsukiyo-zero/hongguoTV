@@ -20,6 +20,7 @@ internal class DiscoveryScreen(
     private val fetch:
         (DiscoverySelection, DiscoveryCursor?, (FilteredDiscoveryPage?, Throwable?) -> Unit) -> Unit,
 ) : LinearLayout(context) {
+    var progressLabel: (Series) -> String = { "" }
     private val types = LinearLayout(context)
     private val groups = LinearLayout(context).apply { orientation = VERTICAL }
     private val scroll =
@@ -74,7 +75,7 @@ internal class DiscoveryScreen(
                 toggle,
                 { item, recycled ->
                     (recycled as? CatalogPosterCard ?: CatalogPosterCard(context)).apply {
-                        show(item)
+                        show(item, progressText = progressLabel(item))
                         cover(image, item.cover)
                     }
                 },

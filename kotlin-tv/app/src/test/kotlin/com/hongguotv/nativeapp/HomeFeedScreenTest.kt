@@ -22,6 +22,14 @@ import org.robolectric.shadows.ShadowLooper
 @Config(sdk = [23, 26], qualifiers = "w960dp-h540dp-land-mdpi")
 @LooperMode(LooperMode.Mode.PAUSED)
 class HomeFeedScreenTest {
+    @Test
+    fun networkErrorsHideHostnamesAndPreserveCancellation() {
+        val dns = PlaybackDeviceRegistrationException(java.net.UnknownHostException("private.example"))
+        assertEquals("无法解析服务地址，请检查网络（NET-01）", networkErrorText(dns))
+        assertEquals("网络请求超时，请重试（NET-04）", networkErrorText(java.io.InterruptedIOException("timeout")))
+        assertNull(networkErrorText(java.io.InterruptedIOException("已取消")))
+    }
+
     private open class Backend(private val count: Int = 2) : FeedBackend {
         private val prepareCount = java.util.concurrent.atomic.AtomicInteger()
         val prepares
@@ -285,12 +293,13 @@ class HomeFeedScreenTest {
     }
 
     @Test
-    fun recoveredTrialHonorsDisabledAutoplay() {
+    fun manualTrialCanRecoverWithoutAutomaticFetch() {
         TrialRecoveryFixture(autoPreview = false) { _, count -> if (count == 1) EmptyPlaybackResponseException() else null }.use { f ->
+            assertEquals(0, f.reads())
+            f.click("开始试播")
             f.advance(2)
             assertEquals("1", f.player.loaded)
-            assertFalse(f.player.playing)
-            assertTrue(f.hasText("继续试播"))
+            assertTrue(f.player.playing)
         }
     }
 
@@ -318,17 +327,7 @@ class HomeFeedScreenTest {
     fun disabledAutoplayStaysPausedAcrossSwitchesButAllowsManualPlay() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
-        val prefetchEntered = java.util.concurrent.CountDownLatch(1)
-        val finishPreload = java.util.concurrent.CountDownLatch(1)
-        val backend = object : Backend() {
-            override fun preload(series: Series): TrialClip {
-                if (series.id == "2") {
-                    prefetchEntered.countDown()
-                    check(finishPreload.await(5, TimeUnit.SECONDS))
-                }
-                return super.preload(series)
-            }
-        }
+        val backend = Backend()
         val state = DramaFeedState()
         val playback = Playback(activity)
         val screen = HomeFeedScreen(activity, state, listOf(TextView(activity)), {}, { _, _ -> }, { "收藏" }, backend, playback, autoPreview = false)
@@ -337,26 +336,21 @@ class HomeFeedScreenTest {
             screen.start(true, false)
             pump(screen)
             assertFalse(playback.playing)
-            texts(screen).first { it.text == "继续试播" }.performClick()
+            assertEquals(0, playback.loads)
+            texts(screen).first { it.text == "开始试播" }.performClick()
+            pump(screen)
             assertTrue(playback.playing)
             screen.pause()
             screen.resume()
             assertTrue(playback.playing)
-            // 用闸门固定 CI 中的时序：切换作品时，第二部作品仍在后台预加载。
-            assertTrue(prefetchEntered.await(5, TimeUnit.SECONDS))
             screen.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN))
             assertEquals("2", state.current?.id)
-            finishPreload.countDown()
-            // pump 只等待前台 job；晋升的预加载由 prefetchJob 交付，必须单独等待。
-            finishPrefetch(screen)
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
             pump(screen)
-            assertEquals("2", playback.loaded)
+            assertEquals(1, playback.loads)
             assertFalse(playback.playing)
-            screen.pause()
-            screen.resume()
-            assertFalse(playback.playing)
+            assertTrue(texts(screen).any { it.text == "开始试播" })
         } finally {
-            finishPreload.countDown()
             screen.close()
             controller.pause().stop().destroy()
         }
@@ -469,6 +463,71 @@ class HomeFeedScreenTest {
         }
         assertTrue(player.released)
         assertTrue(backend.closed)
+    }
+
+    @Test
+    fun resumeShortcutTracksAvailableHistoryWithoutTakingFocus() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        var hint: ViewingHint? = null
+        var opened: Series? = null
+        val screen = HomeFeedScreen(activity, DramaFeedState(), listOf(TextView(activity)),
+            { opened = it }, { _, _ -> }, { "收藏" }, Backend(), Playback(activity),
+            autoPreview = false, resumeHint = { hint })
+        try {
+            activity.setContentView(screen)
+            screen.start(true, false)
+            pump(screen)
+            val stage = get(screen, "stage") as View
+            val button = get(screen, "resumeButton") as TextView
+            assertEquals(View.GONE, button.visibility)
+            hint = ViewingHint(Series("99", "上次观看"), 3, 1000, 12, false)
+            stage.requestFocus()
+            screen.refreshAccountLabel()
+            assertTrue(stage.hasFocus())
+            val refresh = get(screen, "refreshButton") as View
+            assertSame(refresh.parent, button.parent)
+            assertEquals(button.id, refresh.nextFocusRightId)
+            assertEquals(stage.id, button.nextFocusDownId)
+            assertEquals(button.id, stage.nextFocusRightId)
+            assertTrue(button.text.contains("第 4 集"))
+            button.requestFocus()
+            assertTrue(screen.back())
+            assertTrue(stage.hasFocus())
+            button.performClick()
+            assertEquals("99", opened?.id)
+            hint = null
+            screen.refreshAccountLabel()
+            assertEquals(View.GONE, button.visibility)
+            assertEquals(stage.id, stage.nextFocusRightId)
+        } finally {
+            screen.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun lowMemoryDevicePreloadsOnlyOneUpcomingWork() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val backend = Backend(6)
+        val player = Playback(activity)
+        val screen = HomeFeedScreen(activity, DramaFeedState(), listOf(TextView(activity)), {},
+            { _, _ -> }, { "收藏" }, backend, player, lowRam = true)
+        try {
+            activity.setContentView(screen)
+            screen.start(true, false)
+            pump(screen)
+            player.status?.invoke(TrialStatus.READY)
+            finishPrefetch(screen)
+            ShadowLooper.idleMainLooper(8, TimeUnit.SECONDS)
+            finishPrefetch(screen)
+            assertEquals(setOf("2"), (get(screen, "cachedTrials") as Map<*, *>).keys)
+            assertEquals(2, backend.prepares)
+        } finally {
+            screen.close()
+            controller.pause().stop().destroy()
+        }
     }
 
     @Test

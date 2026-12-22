@@ -36,15 +36,13 @@ class TvUsabilityTest {
     fun nextSeasonBannerDoesNotOpenDialogAndIsRemovedOnCancelAndBackground() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
-        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
         try {
             val library = get(activity, "library") as Library
             (get(library, "loader") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
             val account = get(activity, "cloudAccount") as AccountController
             (get(account, "worker") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
             ShadowLooper.idleMainLooper()
-            (get(activity, "io") as ExecutorService).shutdownNow()
-            set(activity, "io", worker)
+            val pageWork = get(activity, "pageWork") as PageWork
             library.seasonAutoplay = true
             library.autoNext = true
             set(activity, "repository", ContentRepository(OkHttpClient.Builder().addInterceptor { chain ->
@@ -59,7 +57,7 @@ class TvUsabilityTest {
             set(activity, "pausedForLifecycle", false)
             val offer = MainActivity::class.java.getDeclaredMethod("offerNextSeason", Detail::class.java).apply { isAccessible = true }
             offer.invoke(activity, current)
-            worker.submit {}.get(5, TimeUnit.SECONDS)
+            checkNotNull(pageWork.workJob).get(5, TimeUnit.SECONDS)
             ShadowLooper.idleMainLooper()
             val banner = get(activity, "seasonBanner") as TextView
             assertTrue(banner.text.contains("本季结束后播放《长剧第二季》"))
@@ -67,16 +65,15 @@ class TvUsabilityTest {
             MainActivity::class.java.getDeclaredMethod("cancelNextSeason").apply { isAccessible = true }.invoke(activity)
             assertNull(get(activity, "seasonBanner"))
             assertNull(banner.parent)
-            assertFalse(get(activity, "seasonPending") as Boolean)
+            assertEquals("IDLE", get(activity, "seasonState").toString())
             offer.invoke(activity, current)
-            worker.submit {}.get(5, TimeUnit.SECONDS)
+            checkNotNull(pageWork.workJob).get(5, TimeUnit.SECONDS)
             ShadowLooper.idleMainLooper()
             val second = get(activity, "seasonBanner") as TextView
             MainActivity::class.java.getDeclaredMethod("onPause").apply { isAccessible = true }.invoke(activity)
             assertNull(second.parent)
             assertEquals("111", (get(activity, "detail") as Detail).series.id)
         } finally {
-            worker.shutdownNow()
             controller.destroy()
         }
     }
@@ -223,16 +220,23 @@ class TvUsabilityTest {
                 .invoke(activity, 6)
             fun tab(index: Int) = (get(activity, "nav") as List<*>)[index] as View
 
+            assertTrue(tab(2).requestFocus())
             assertTrue(tab(3).requestFocus())
-            ShadowLooper.idleMainLooper()
+            assertEquals(6, get(activity, "tab"))
+            ShadowLooper.idleMainLooper(160, TimeUnit.MILLISECONDS)
             assertEquals(3, get(activity, "tab"))
             assertTrue(tab(3).hasFocus())
             assertEquals(tab(4).id, tab(3).nextFocusRightId)
 
             assertTrue(tab(4).requestFocus())
-            ShadowLooper.idleMainLooper()
+            ShadowLooper.idleMainLooper(160, TimeUnit.MILLISECONDS)
             assertEquals(4, get(activity, "tab"))
             assertTrue(tab(4).hasFocus())
+            assertTrue(tab(3).requestFocus())
+            activity.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+            assertEquals(3, get(activity, "tab"))
+            ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+            assertEquals(3, get(activity, "tab"))
         } finally {
             controller.destroy()
         }

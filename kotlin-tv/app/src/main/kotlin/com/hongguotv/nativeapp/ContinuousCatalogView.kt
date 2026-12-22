@@ -236,9 +236,12 @@ internal class ContinuousCatalogView(
             )
     }
 
+    var historyEnd: String? = null
+
     private fun paintStatus() {
         status.text =
             when {
+                !available && historyEnd != null -> "已显示 ${entries.size} 部 · $historyEnd"
                 entries.isEmpty() && !available -> "暂无结果，可切换分类或搜索词"
                 busy -> "已加载 ${entries.size} 部 · 正在加载…"
                 failed -> "加载失败$failureReason，已保留列表 · 按「重试加载」重试"
@@ -252,7 +255,7 @@ internal class ContinuousCatalogView(
                 else -> "加载更多"
             }
         next.visibility = if (available && (!remoteNavigation || failed)) VISIBLE else GONE
-        top.visibility = if (remoteNavigation) GONE else VISIBLE
+        top.visibility = if (remoteNavigation || entries.isEmpty()) GONE else VISIBLE
         grid.nextFocusDownId =
             if (remoteNavigation) {
                 if (failed) next.id else grid.id
@@ -407,6 +410,13 @@ internal class CatalogPosterCard(context: Context) : LinearLayout(context) {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
+    private val progress = TextView(context).apply {
+        textSize = 12f
+        setTextColor(TvStyle.text)
+        setBackgroundColor(Color.argb(205, 15, 18, 24))
+        val pad = (4 * resources.displayMetrics.density).toInt()
+        setPadding(pad, pad, pad, pad)
+    }
     private var preferredHeight = 0
 
     init {
@@ -421,6 +431,7 @@ internal class CatalogPosterCard(context: Context) : LinearLayout(context) {
         val width = (resources.displayMetrics.widthPixels * .9f - 14 * density * 5) / 6
         preferredHeight = (width / TvStyle.POSTER_ASPECT).toInt()
         poster.addView(image, FrameLayout.LayoutParams(-1, -1))
+        poster.addView(progress, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.BOTTOM or android.view.Gravity.START))
         poster.addView(
             rank,
             FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.START),
@@ -430,7 +441,9 @@ internal class CatalogPosterCard(context: Context) : LinearLayout(context) {
         addView(badge)
     }
 
-    fun show(item: Series, position: RankPosition? = null) {
+    fun show(item: Series, position: RankPosition? = null, progressText: String = "") {
+        progress.text = progressText
+        progress.visibility = if (progressText.isEmpty()) GONE else VISIBLE
         title.text = item.title
         badge.text = position?.heat?.takeIf { it.isNotBlank() } ?: item.badge
         rank.text = position?.rank?.let { "第 $it 名" }.orEmpty()
@@ -441,6 +454,7 @@ internal class CatalogPosterCard(context: Context) : LinearLayout(context) {
         contentDescription =
             listOf(
                     rank.text.toString(),
+                    progressText,
                     item.title,
                     item.badge,
                     item.tags,

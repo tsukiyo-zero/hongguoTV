@@ -66,6 +66,7 @@ data class CloudProgress(
     val duration: Long,
     val updatedAt: Long,
     val episodeCount: Int = 0,
+    val progressRate: Double? = null,
 )
 
 internal class EmptyAccountResponseException(val detail: String) :
@@ -185,19 +186,50 @@ class CloudAccountClient(private val http: OkHttpClient) {
         return CloudProfile(id, data.str("user_name").ifBlank { "红果用户" })
     }
 
-    fun history(credentials: AccountCredentials): List<CloudProgress> {
-        val data =
-            json(
-                credentials,
-                "/reading/bookapi/read_progress/list/v1/",
-                mapOf("book_types" to "2", "limit" to "50"),
-            )
-        val rows =
-            data.optJSONArray("video_data")
-                ?: data.optJSONObject("data")?.optJSONArray("video_data")
-                ?: throw IOException("云端历史数据格式已变化")
-        val progress = parseProgress(rows)
-        if (progress.isEmpty()) return emptyList()
+    data class HistoryCursor(val offset: Int, val token: String? = null, val expand: Boolean = false)
+    data class HistoryPage(val items: List<CloudProgress>, val next: HistoryCursor?, val limited: Boolean)
+
+    fun history(credentials: AccountCredentials) = historyPage(credentials).items
+
+    fun historyPage(
+        credentials: AccountCredentials,
+        cursor: HistoryCursor = HistoryCursor(0),
+        seen: Set<String> = emptySet(),
+    ): HistoryPage {
+        val limit = if (cursor.expand) cursor.offset + 50 else 50
+        val params = mutableMapOf("book_types" to "2", "limit" to limit.toString())
+        if (cursor.token != null) params["cursor"] = cursor.token
+        else if (!cursor.expand && cursor.offset > 0) params["offset"] = cursor.offset.toString()
+        val raw = json(credentials, "/reading/bookapi/read_progress/list/v1/", params)
+        val data = if (raw.has("video_data")) raw else raw.optJSONObject("data") ?: raw
+        val rows = data.optJSONArray("video_data") ?: throw IOException("云端历史数据格式已变化")
+        val progress = parseProgress(rows).filterNot { it.series.id in seen }
+        val more = when (data.optString("has_more")) {
+            "1", "true" -> true
+            "0", "false" -> false
+            else -> null
+        }
+        // 无游标且偏移请求重复首页时，仅尝试一次扩大窗口，避免无限重复请求。
+        if (progress.isEmpty() && rows.length() > 0) {
+            if (cursor.offset > 0 && cursor.token == null && !cursor.expand)
+                return historyPage(credentials, cursor.copy(expand = true), seen)
+            return HistoryPage(emptyList(), null, true)
+        }
+        val token = data.optString("next_cursor").takeUnless { it.isBlank() || it == "null" || it == "0" }
+        val offset = data.optInt("next_offset", -1).takeIf { it > cursor.offset }
+        val next = when {
+            more == false || rows.length() == 0 -> null
+            token != null && token != cursor.token -> HistoryCursor(cursor.offset + rows.length(), token)
+            offset != null -> HistoryCursor(offset)
+            more == true || rows.length() >= limit ->
+                HistoryCursor(if (cursor.expand) rows.length() else cursor.offset + rows.length(), expand = cursor.expand)
+            else -> null
+        }
+        return HistoryPage(progress.chunked(50).flatMap { historyDetails(credentials, it) }, next,
+            more == true && next == null)
+    }
+
+    private fun historyDetails(credentials: AccountCredentials, progress: List<CloudProgress>): List<CloudProgress> {
         val details =
             json(
                     credentials,
@@ -524,7 +556,8 @@ class CloudAccountClient(private val http: OkHttpClient) {
                         row.optLong("current_play_time").coerceAtLeast(0),
                         row.optLong("current_total_time").coerceAtLeast(0),
                         stamp,
-                        row.optInt("episode_count").coerceAtLeast(0),
+                        EpisodeSummary.total(episodeBadge(row)),
+                        row.optDouble("progress_rate").takeIf { it in 0.0..1.0 },
                     )
                 }
                 .distinctBy { it.series.id }
