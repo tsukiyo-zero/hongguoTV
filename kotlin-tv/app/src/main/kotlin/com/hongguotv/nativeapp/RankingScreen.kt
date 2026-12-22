@@ -21,6 +21,7 @@ internal class RankingScreen(
     private val more: (Series, View) -> Unit,
     private val load: (RankBoard, ((RankSnapshot?, String?) -> Unit)) -> Unit,
 ) : LinearLayout(activity) {
+    var progressLabel: (Series) -> String = { "" }
     private val controls = mutableListOf<TextView>()
     private val heading = label("热播排行榜", 25f)
     private val subtitle = label("", 12f, TvStyle.muted)
@@ -231,7 +232,7 @@ internal class RankingScreen(
                 controls[state.board.ordinal],
                 { item, recycled ->
                     val card = recycled as? CatalogPosterCard ?: CatalogPosterCard(activity)
-                    card.show(item, snapshot?.ranking?.positions?.get(item.id))
+                    card.show(item, snapshot?.ranking?.positions?.get(item.id), progressLabel(item))
                     cover(card.image, item.cover)
                     card
                 },

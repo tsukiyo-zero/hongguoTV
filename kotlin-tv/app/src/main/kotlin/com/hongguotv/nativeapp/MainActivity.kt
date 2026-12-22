@@ -402,6 +402,9 @@ class MainActivity : Activity() {
     private var transportPlay: TextView? = null
     private var sleepButton: TextView? = null
     private var relayDialog: AlertDialog? = null
+    private val seekSeconds get() = SeekSteps.valid(decoderPrefs.getInt("seek-seconds", 10))
+    private var seekFeedbackUntil = 0L
+    private var seekFeedback = ""
     private var pendingSeek: Long? = null
     private var playError = false
     private var lastSaved = 0L
@@ -880,6 +883,26 @@ class MainActivity : Activity() {
         }
     }
 
+    private val historyFilters = mutableMapOf<Boolean, HistoryFilter>()
+    private fun historyFilter() = historyFilters[isAccountHistory()] ?: HistoryFilter.ALL
+
+    private fun viewingHint(id: String) = ViewingHint.latest(
+        library.progress(id)?.let { ViewingHint.local(it, library.watched(id)) },
+        cloudAccount.progress(id)?.let { ViewingHint.cloud(it) },
+    )
+
+    private fun cardProgress(series: Series) =
+        if (library.watched(series.id)) "整剧已看完" else viewingHint(series.id)?.badge.orEmpty()
+
+    private fun latestResume(): ViewingHint? =
+        (library.history().asSequence().map { it.series.id } +
+            cloudAccount.historyRows().asSequence().map { it.series.id })
+            .distinct()
+            .filterNot { library.watched(it) }
+            .mapNotNull(::viewingHint)
+            .filterNot { it.finished }
+            .maxByOrNull { it.updatedAt }
+
     private fun collectionEpisodeLabel(series: Series): String {
         val remote = isAccountFavorites() || isAccountHistory() || tab == 5
         val cloud = if (remote) cloudAccount.progress(series.id) else null
@@ -951,11 +974,15 @@ class MainActivity : Activity() {
             else ->
                 when {
                     isAccountFavorites() -> cloudAccount.favoriteState().rows.map { it.series }
-                    isAccountHistory() -> cloudAccount.historyRows().map { it.series }
+                    isAccountHistory() -> cloudAccount.historyRows().filter {
+                        historyFilter().accepts(ViewingHint.cloud(it).finished)
+                    }.map { it.series }
                     tab == 5 ->
                         cloudAccount.reservationState(reservationOnline).rows.map { it.series }
                     isLocalFavorites() -> library.favorites()
-                    else -> library.history().map { it.series }
+                    else -> library.history().filter {
+                        historyFilter().accepts(ViewingHint.local(it, library.watched(it.series.id)).finished)
+                    }.map { it.series }
                 }
         }
 
@@ -1067,6 +1094,7 @@ class MainActivity : Activity() {
                         startupCache = cloudAccount.recommendationStartupCache(),
                     ),
                     autoPreview = library.homeAutoplay,
+                    resumeHint = ::latestResume,
                     artwork = artwork,
                 )
             homeFeed = feed
@@ -1099,6 +1127,7 @@ class MainActivity : Activity() {
                         }
                     },
                 )
+            ranks.progressLabel = ::cardProgress
             container.addView(ranks, lp(-1, 0).apply { weight = 1f })
             ranks.start(load, focusNav)
             return
@@ -1259,6 +1288,7 @@ class MainActivity : Activity() {
                                 )
                             },
                         )
+                    browser.progressLabel = ::cardProgress
                     discoveryScreen = browser
                     browser.navigationChanged = { searchSuggestions?.updateNavigation() }
                     container.addView(browser, lp(-1, 0).apply { weight = 1f })
@@ -1291,6 +1321,19 @@ class MainActivity : Activity() {
                 favoriteCheck =
                     addButton(heading, "检查更新") { favoriteMonitor.check(force = true) }
                         .apply { nextFocusUpId = nav[tab].id }
+            var filterButton: TextView? = null
+            if (tab == 4) {
+                filterButton = addButton(heading, "筛选 · ${historyFilter().label}") {
+                    val source = isAccountHistory()
+                    tvTools.choose("观看历史", HistoryFilter.values().map { it.label }, filterButton, {
+                        historyFilters[source] = HistoryFilter.values()[it]
+                        page = 1
+                        catalogFocus = ""
+                        showCatalog()
+                    }, selected = historyFilter().ordinal)
+                }.apply { nextFocusUpId = nav[tab].id }
+                historyManage = filterButton
+            }
             if (isLocalHistory() && library.history().isNotEmpty()) {
                 historyManage =
                     addButton(heading, "管理本机记录") {
@@ -1360,6 +1403,10 @@ class MainActivity : Activity() {
                 sourceButtons[0].nextFocusRightId = sourceButtons[1].id
                 sourceButtons[1].nextFocusLeftId = sourceButtons[0].id
                 sourceButtons[1].nextFocusRightId = sourceButtons[1].id
+                filterButton?.let { filter ->
+                    filter.nextFocusDownId = sourceButtons[if (account) 1 else 0].id
+                    sourceButtons[0].nextFocusUpId = filter.id
+                }
                 container.addView(sources)
                 nav.forEach { it.nextFocusDownId = sourceButtons[if (account) 1 else 0].id }
                 favoriteCheck?.nextFocusDownId = sourceButtons[if (account) 1 else 0].id
@@ -1551,7 +1598,7 @@ class MainActivity : Activity() {
             typeButtons.values.forEach { it.nextFocusDownId = collectionBack!!.id }
         }
         catalogPageKey =
-            "$tab:${collection.orEmpty()}:$page:$query:${if(accountCatalog()) cloudAccount.historyScope else 0}:$reservationOnline:${if(tab==3) librarySources.accountFavorites else if(tab==4) librarySources.accountHistory else false}"
+            "$tab:${if (tab == 4) historyFilter().name else ""}:${collection.orEmpty()}:$page:$query:${if(accountCatalog()) cloudAccount.historyScope else 0}:$reservationOnline:${if(tab==3) librarySources.accountFavorites else if(tab==4) librarySources.accountHistory else false}"
         if (tab == 1 && collection == null) {
             renderContinuousDiscovery(body, focusNav, focusType)
             return
@@ -1587,7 +1634,9 @@ class MainActivity : Activity() {
                         if (!cloudAccount.signedIn) "登录红果后查看账户历史，本机历史仍可使用"
                         else if (cloudAccount.historyLoading) "正在读取账户观看历史…"
                         else if (!cloudAccount.historyReady) "账户历史读取失败，请按上方刷新重试"
+                        else if (historyFilter() != HistoryFilter.ALL) "暂无符合筛选条件的账户记录"
                         else "当前账号暂无云端观看记录"
+                    isLocalHistory() && historyFilter() != HistoryFilter.ALL -> "暂无符合筛选条件的本机记录"
                     isLocalHistory() -> "在这台电视播放过的剧集会自动保存在这里"
                     tab == 5 ->
                         if (!cloudAccount.signedIn) "登录红果账号后，在这里同步手机预约"
@@ -1961,7 +2010,7 @@ class MainActivity : Activity() {
                 upper,
                 { item, recycled ->
                     val card = recycled as? CatalogPosterCard ?: CatalogPosterCard(this)
-                    card.show(item)
+                    card.show(item, progressText = cardProgress(item))
                     loadCover(card.image, item.cover)
                     card
                 },
@@ -2465,6 +2514,13 @@ class MainActivity : Activity() {
                                 },
                             )
                         }
+                    lateinit var step: TextView
+                    step = setting("快进快退  ·  $seekSeconds 秒") {
+                        tvTools.choose("快进快退", SeekSteps.seconds.map { "$it 秒" }, step, {
+                            decoderPrefs.edit().putInt("seek-seconds", SeekSteps.seconds[it]).apply()
+                            step.text = "快进快退  ·  $seekSeconds 秒"
+                        }, selected = SeekSteps.seconds.indexOf(seekSeconds))
+                    }
                     toggle("自动连播", library.autoNext) { library.autoNext = it }
                     toggle("跨季自动连播（需开启自动连播）", library.seasonAutoplay) { library.seasonAutoplay = it }
                 }
@@ -2824,7 +2880,7 @@ class MainActivity : Activity() {
         lateinit var jump: TextView
         jump =
             addButton(groupRow, "跳转集数") {
-                tvTools.episodePicker(data.episodes.size, episodeIndex, jump) { target ->
+                tvTools.episodePicker(data.episodes.size, episodeIndex, jump, { playEpisode(it) }) { target ->
                     episodeIndex = target
                     group = target / 20
                     showDetail(true)
@@ -5776,6 +5832,7 @@ class MainActivity : Activity() {
         val position = pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
         val state =
             when {
+                android.os.SystemClock.uptimeMillis() < seekFeedbackUntil -> seekFeedback
                 p.playbackState == Player.STATE_BUFFERING -> "缓冲中"
                 p.playbackState == Player.STATE_ENDED -> "本集已结束"
                 !p.playWhenReady -> "已暂停"
@@ -5932,7 +5989,7 @@ class MainActivity : Activity() {
         if (!playbackReady) return
         val duration = relayEpisodePosition(relayBaseOffsetMs, p.duration)
         if (duration <= 0) return
-        val step = if (repeat > 4) 30000 else 10000
+        val step = SeekSteps.millis(seekSeconds, repeat)
         val basePosition = pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
         pendingSeek =
             (basePosition + direction * step).coerceIn(
@@ -5940,6 +5997,8 @@ class MainActivity : Activity() {
                 (duration - 500).coerceAtLeast(0),
             )
         main.removeCallbacks(seekRunnable)
+        seekFeedback = SeekSteps.feedback(pendingSeek!! - relayEpisodePosition(relayBaseOffsetMs, p.currentPosition))
+        seekFeedbackUntil = android.os.SystemClock.uptimeMillis() + 1000
         main.postDelayed(seekRunnable, 250)
         updatePlaybackText()
         showHud()
@@ -6114,22 +6173,23 @@ class MainActivity : Activity() {
         player?.pause()
         saveProgress()
         var resumeOnClose = true
+        val chooseEpisode: (Int) -> Unit = { selected ->
+            if (selected == episodeIndex) episodePanel?.dismiss()
+            else {
+                resumeOnClose = false
+                episodePanel?.dismiss()
+                playEpisode(selected)
+            }
+        }
         val next =
             EpisodePanel(
                 this,
                 data.episodes.size,
                 episodeIndex,
                 { current, view, located ->
-                    tvTools.episodePicker(data.episodes.size, current, view, located)
+                    tvTools.episodePicker(data.episodes.size, current, view, chooseEpisode, located)
                 },
-                { selected ->
-                    if (selected == episodeIndex) episodePanel?.dismiss()
-                    else {
-                        resumeOnClose = false
-                        episodePanel?.dismiss()
-                        playEpisode(selected)
-                    }
-                },
+                chooseEpisode,
                 {
                     episodePanel = null
                     if (resumeOnClose && foreground && generation == ticket && screen == "player") {

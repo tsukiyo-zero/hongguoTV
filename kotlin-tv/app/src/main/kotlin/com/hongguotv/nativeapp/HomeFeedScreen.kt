@@ -29,6 +29,7 @@ internal class HomeFeedScreen(
     private val suppliedPlayer: TrialPlayback? = null,
     private val autoPreview: Boolean = true,
     private val artwork: ArtworkLoader? = null,
+    private val resumeHint: () -> ViewingHint? = { null },
     private val lowRam: Boolean = activity.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true,
 ) : LinearLayout(activity), Closeable {
     // 作品列表和封面可先显示，只有首集可播时才创建实际播放器。
@@ -78,6 +79,14 @@ internal class HomeFeedScreen(
     private var healTarget: String? = null
     private var healAttempts = 0
     private val stage = FrameLayout(activity)
+    private var resumeTarget: Series? = null
+    private val resumeButton = button("") {
+        resumeTarget?.let {
+            remember()
+            pause()
+            watch(it)
+        }
+    }
     private val title = label("发现下一部好剧", 25f)
     private val meta = label("第一集试播", 13f, TvStyle.accent)
     private val intro = label("喜欢这部作品，就选择观看剧集。", 15f, TvStyle.muted)
@@ -212,8 +221,15 @@ internal class HomeFeedScreen(
         info.addView(meta)
         intro.maxLines = 6
         intro.ellipsize = TextUtils.TruncateAt.END
-        info.addView(intro)
-        info.addView(Space(activity), lp(1, 0).apply { weight = 1f })
+        info.addView(intro, lp(-1, 0).apply { weight = 1f })
+        info.addView(resumeButton.apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            nextFocusLeftId = stage.id
+            nextFocusUpId = nav[0].id
+            nextFocusRightId = id
+            nextFocusDownId = id
+        }, lp(-1, -2))
         info.addView(
             label("↑ ↓  换一部\n确定  打开操作\n返回  顶部导航", 13f, TvStyle.muted).apply {
                 setLineSpacing(dp(6).toFloat(), 1f)
@@ -288,6 +304,7 @@ internal class HomeFeedScreen(
             }
         }
         describe()
+        refreshResume()
         paintActions()
     }
 
@@ -368,7 +385,19 @@ internal class HomeFeedScreen(
         paintActions()
     }
 
+    private fun refreshResume() {
+        val hint = resumeHint()
+        if (resumeButton.hasFocus() && hint == null) stage.requestFocus()
+        resumeTarget = hint?.series
+        resumeButton.visibility = if (hint == null) View.GONE else View.VISIBLE
+        stage.nextFocusRightId = if (hint == null) stage.id else resumeButton.id
+        if (hint != null) {
+            resumeButton.text = "继续观看 · ${hint.badge}\n${hint.series.title}"
+        }
+    }
+
     fun back(): Boolean {
+        if (resumeButton.hasFocus()) return stage.requestFocus()
         if (actions.visibility != View.VISIBLE) return false
         actions.visibility = View.GONE
         stage.requestFocus()
@@ -376,7 +405,10 @@ internal class HomeFeedScreen(
     }
 
     fun refreshAccountLabel() {
-        if (!closed) paintActions()
+        if (!closed) {
+            refreshResume()
+            paintActions()
+        }
     }
 
     // 遥控器确定键或点击视频后显示操作栏，并将焦点移到可用操作。

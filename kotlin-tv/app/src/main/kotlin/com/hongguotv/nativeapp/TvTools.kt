@@ -267,19 +267,19 @@ class TvTools(private val activity: Activity) {
         choices.getOrNull(selected.coerceAtLeast(0))?.requestFocus()
     }
 
-    fun episodePicker(count: Int, current: Int, anchor: View?, select: (Int) -> Unit) {
+    fun episodePicker(count: Int, current: Int, anchor: View?, play: (Int) -> Unit, select: (Int) -> Unit) {
         val content = column()
         var digits = (current + 1).toString()
         var replace = true
         val value = label(digits, 28f).apply { gravity = Gravity.CENTER }
         content.addView(value)
-        val error = label("定位到该集，再按确认播放", 14f)
+        val error = label("输入集数后可直接播放或定位到列表", 14f)
         content.addView(error)
         fun digit(key: String) {
             digits = if (replace) key else (digits + key).take(6)
             replace = false
             value.text = digits
-            error.text = "定位到该集，再按确认播放"
+            error.text = "输入集数后可直接播放或定位到列表"
         }
         fun erase() {
             digits = if (replace) "" else digits.dropLast(1)
@@ -328,7 +328,8 @@ class TvTools(private val activity: Activity) {
                 .setTitle("跳转集数 · 1—$count")
                 .setView(ScrollView(activity).apply { addView(content) })
                 .setNegativeButton("取消", null)
-                .setPositiveButton("定位", null)
+                .setNeutralButton("定位", null)
+                .setPositiveButton("直接播放", null)
                 .create()
         next.setOnKeyListener { _, key, event ->
             when {
@@ -345,24 +346,28 @@ class TvTools(private val activity: Activity) {
             }
         }
         open(next, anchor)
-        val locate = next.getButton(AlertDialog.BUTTON_POSITIVE)
+        val locate = next.getButton(AlertDialog.BUTTON_NEUTRAL)
+        val direct = next.getButton(AlertDialog.BUTTON_POSITIVE)
         val cancel = next.getButton(AlertDialog.BUTTON_NEGATIVE)
         buttons.forEachIndexed { i, button ->
             button.nextFocusLeftId = buttons[if (i % 3 == 0) i else i - 1].id
             button.nextFocusRightId = buttons[if (i % 3 == 2) i else i + 1].id
             button.nextFocusUpId = buttons[if (i < 3) i else i - 3].id
-            button.nextFocusDownId = if (i < 9) buttons[i + 3].id else locate.id
+            button.nextFocusDownId = if (i < 9) buttons[i + 3].id else listOf(locate, cancel, direct)[i - 9].id
         }
-        locate.nextFocusUpId = buttons[10].id
-        cancel.nextFocusUpId = buttons[9].id
-        next.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        locate.nextFocusUpId = buttons[9].id
+        cancel.nextFocusUpId = buttons[10].id
+        direct.nextFocusUpId = buttons[11].id
+        fun submit(action: (Int) -> Unit) {
             val target = EpisodeTarget.parse(digits, count)
             if (target == null) error.text = "请输入 1—$count 之间的集数"
             else {
                 next.dismiss()
-                select(target)
+                action(target)
             }
         }
+        direct.setOnClickListener { submit(play) }
+        locate.setOnClickListener { submit(select) }
         buttons.first().requestFocus()
     }
 

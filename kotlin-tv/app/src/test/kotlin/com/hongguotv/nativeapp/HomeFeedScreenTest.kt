@@ -466,6 +466,43 @@ class HomeFeedScreenTest {
     }
 
     @Test
+    fun resumeShortcutTracksAvailableHistoryWithoutTakingFocus() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        var hint: ViewingHint? = null
+        var opened: Series? = null
+        val screen = HomeFeedScreen(activity, DramaFeedState(), listOf(TextView(activity)),
+            { opened = it }, { _, _ -> }, { "收藏" }, Backend(), Playback(activity),
+            autoPreview = false, resumeHint = { hint })
+        try {
+            activity.setContentView(screen)
+            screen.start(true, false)
+            pump(screen)
+            val stage = get(screen, "stage") as View
+            val button = get(screen, "resumeButton") as TextView
+            assertEquals(View.GONE, button.visibility)
+            hint = ViewingHint(Series("99", "上次观看"), 3, 1000, 12, false)
+            stage.requestFocus()
+            screen.refreshAccountLabel()
+            assertTrue(stage.hasFocus())
+            assertEquals(button.id, stage.nextFocusRightId)
+            assertTrue(button.text.contains("第 4 集"))
+            button.requestFocus()
+            assertTrue(screen.back())
+            assertTrue(stage.hasFocus())
+            button.performClick()
+            assertEquals("99", opened?.id)
+            hint = null
+            screen.refreshAccountLabel()
+            assertEquals(View.GONE, button.visibility)
+            assertEquals(stage.id, stage.nextFocusRightId)
+        } finally {
+            screen.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun lowMemoryDevicePreloadsOnlyOneUpcomingWork() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
