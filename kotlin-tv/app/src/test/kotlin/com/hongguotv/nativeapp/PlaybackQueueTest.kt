@@ -417,4 +417,21 @@ class PlaybackQueueTest {
             invoke(activity, "playbackFirstFrame")
             assertEquals(android.view.View.GONE, hud.visibility)
         }
+
+    @Test fun replacedRequestsCannotPublishOnSamePage() = fixture { activity, _, _, _ ->
+        val work = MainActivity::class.java.declaredMethods.single { it.name == "work" }
+            .apply { isAccessible = true }
+        val events = mutableListOf<String>()
+        fun submit(action: () -> Any) {
+            val done: (Any) -> Unit = { events.add(it.toString()) }
+            val failed: (Throwable) -> Unit = { events.add("failed") }
+            work.invoke(activity, action, done, failed)
+            (get(activity, "workJob") as Future<*>).get(5, TimeUnit.SECONDS)
+        }
+        submit { java.io.Closeable { events.add("closed") } }
+        submit { throw java.io.IOException("过期请求") }
+        submit { "latest" }
+        ShadowLooper.idleMainLooper()
+        assertEquals(listOf("closed", "latest"), events)
+    }
 }

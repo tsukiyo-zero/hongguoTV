@@ -730,7 +730,8 @@ class MainActivity : Activity() {
                             if (result is java.io.Closeable) result.close()
                             Unit
                         }
-                        if (isDestroyed || generation != ticket) discard()
+                        // 同页替换请求不会改变页面代次，仍需核对请求归属。
+                        if (isDestroyed || generation != ticket || workScope !== scope) discard()
                         else if (foreground) done(result)
                         else {
                             deferredWork?.discard?.invoke()
@@ -739,7 +740,7 @@ class MainActivity : Activity() {
                     }
                 } catch (e: Exception) {
                     main.post {
-                        if (!isDestroyed && generation == ticket) {
+                        if (!isDestroyed && generation == ticket && workScope === scope) {
                             if (foreground) failed(e) else deferredWork = DeferredUi({ failed(e) })
                         }
                     }
