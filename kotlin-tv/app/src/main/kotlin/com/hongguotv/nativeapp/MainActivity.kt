@@ -3568,7 +3568,7 @@ class MainActivity : Activity() {
                 !networkAvailable()
         )
             return
-        val metadataAhead = data.episodes.drop(episodeIndex + 2).take(2)
+        val metadataAhead = episodeLookahead(data.episodes, episodeIndex + 2)
         cancelPrefetch()
         if (relayNeeded) {
             relayPrefetchAttempts++
