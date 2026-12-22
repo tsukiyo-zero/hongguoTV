@@ -842,47 +842,11 @@ class MainActivity : Activity() {
     private val historyFilters = mutableMapOf<Boolean, HistoryFilter>()
     private fun historyFilter() = historyFilters[isAccountHistory()] ?: HistoryFilter.ALL
 
-    private fun viewingHint(id: String) = ViewingHint.latest(
-        library.progress(id)?.let { ViewingHint.local(it, library.watched(id)) },
-        cloudAccount.progress(id)?.let { ViewingHint.cloud(it) },
+    private val catalogProgress by lazy { CatalogProgress(library, cloudAccount) }
+
+    private fun collectionEpisodeLabel(series: Series) = catalogProgress.collectionEpisodeLabel(
+        series, remote = accountCatalog(), pending = tab == 5 && !reservationOnline,
     )
-
-    private fun cardProgress(series: Series) =
-        if (library.watched(series.id)) "整剧已看完" else viewingHint(series.id)?.badge.orEmpty()
-
-    private fun latestResume(): ViewingHint? =
-        (library.history().asSequence().map { it.series.id } +
-            cloudAccount.historyRows().asSequence().map { it.series.id })
-            .distinct()
-            .filterNot { library.watched(it) }
-            .mapNotNull(::viewingHint)
-            .filterNot { it.finished }
-            .maxByOrNull { it.updatedAt }
-
-    private fun collectionEpisodeLabel(series: Series): String {
-        val remote = isAccountFavorites() || isAccountHistory() || tab == 5
-        val cloud = if (remote) cloudAccount.progress(series.id) else null
-        val local = if (!remote) library.progress(series.id) else null
-        val update = if (!remote) library.favoriteUpdate(series.id) else null
-        val total =
-            maxOf(
-                EpisodeSummary.total(series.badge),
-                EpisodeSummary.total(cloud?.series?.badge.orEmpty()),
-                EpisodeSummary.total(local?.series?.badge.orEmpty()),
-                cloud?.episodeCount ?: 0,
-                update?.total ?: 0,
-            )
-        return EpisodeSummary.label(
-            total,
-            cloud?.episodeIndex ?: local?.episodeIndex,
-            account = remote,
-            ready = cloudAccount.historyReady,
-            loading = cloudAccount.historyLoading,
-            markedWatched = !remote && library.watched(series.id),
-            pending = tab == 5 && !reservationOnline,
-            added = update?.added ?: 0,
-        )
-    }
 
     private fun addLibraryOption(
         parent: LinearLayout,
@@ -1035,7 +999,7 @@ class MainActivity : Activity() {
                         startupCache = cloudAccount.recommendationStartupCache(),
                     ),
                     autoPreview = library.homeAutoplay,
-                    resumeHint = ::latestResume,
+                    resumeHint = catalogProgress::latestResume,
                     artwork = artwork,
                 )
             homeFeed = feed
@@ -1068,7 +1032,7 @@ class MainActivity : Activity() {
                         }
                     },
                 )
-            ranks.progressLabel = ::cardProgress
+            ranks.progressLabel = catalogProgress::cardProgress
             container.addView(ranks, lp(-1, 0).apply { weight = 1f })
             ranks.start(load, focusNav)
             return
@@ -1229,7 +1193,7 @@ class MainActivity : Activity() {
                                 )
                             },
                         )
-                    browser.progressLabel = ::cardProgress
+                    browser.progressLabel = catalogProgress::cardProgress
                     discoveryScreen = browser
                     browser.navigationChanged = { searchSuggestions?.updateNavigation() }
                     container.addView(browser, lp(-1, 0).apply { weight = 1f })
@@ -1985,7 +1949,7 @@ class MainActivity : Activity() {
                 upper,
                 { item, recycled ->
                     val card = recycled as? CatalogPosterCard ?: CatalogPosterCard(this)
-                    card.show(item, progressText = cardProgress(item))
+                    card.show(item, progressText = catalogProgress.cardProgress(item))
                     loadCover(card.image, item.cover)
                     card
                 },
