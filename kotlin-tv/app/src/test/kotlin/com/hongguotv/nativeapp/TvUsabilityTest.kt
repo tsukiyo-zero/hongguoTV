@@ -223,16 +223,23 @@ class TvUsabilityTest {
                 .invoke(activity, 6)
             fun tab(index: Int) = (get(activity, "nav") as List<*>)[index] as View
 
+            assertTrue(tab(2).requestFocus())
             assertTrue(tab(3).requestFocus())
-            ShadowLooper.idleMainLooper()
+            assertEquals(6, get(activity, "tab"))
+            ShadowLooper.idleMainLooper(160, TimeUnit.MILLISECONDS)
             assertEquals(3, get(activity, "tab"))
             assertTrue(tab(3).hasFocus())
             assertEquals(tab(4).id, tab(3).nextFocusRightId)
 
             assertTrue(tab(4).requestFocus())
-            ShadowLooper.idleMainLooper()
+            ShadowLooper.idleMainLooper(160, TimeUnit.MILLISECONDS)
             assertEquals(4, get(activity, "tab"))
             assertTrue(tab(4).hasFocus())
+            assertTrue(tab(3).requestFocus())
+            activity.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+            assertEquals(3, get(activity, "tab"))
+            ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+            assertEquals(3, get(activity, "tab"))
         } finally {
             controller.destroy()
         }

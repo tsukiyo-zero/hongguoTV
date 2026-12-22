@@ -46,6 +46,8 @@ internal interface FeedBackend : Closeable {
     /** 仅供无新推荐后的主动恢复；category=null 表示推荐来源。 */
     fun resetRecommendations(category: DramaCategory? = null) = Unit
 
+    fun flushDisplayed() = Unit
+
     fun detail(series: Series): Detail
 
     fun prepare(detail: Detail): TrialClip
@@ -147,8 +149,11 @@ internal class PublicFeedBackend(
             startupCache?.save(cacheIdentity, source, result)
         }
         startupCache?.saveCursor(cacheIdentity, source, cursor.snapshot())
-        android.util.Log.i("HongguoTV", "Home cursor-save bytes=${cursor.snapshot().length}")
         return result
+    }
+
+    override fun flushDisplayed() {
+        startupCache?.flushDisplayed()
     }
 
     override fun resetRecommendations(category: DramaCategory?) {
@@ -186,9 +191,8 @@ internal class PublicFeedBackend(
     ) {
         if (closed.get()) return
         cursor.markSeen(series.id)
-        // 同步落盘：这一条是「下次进来别再看到它」的唯一依据，异步写会和退出时的 close()
-        // 抢跑，导致快照丢失。快照受 64 KiB 与最近 540 条去重记录限制。
-        startupCache?.saveCursor(cacheIdentity, category?.route ?: "recommend", cursor.snapshot())
+        // 浏览记录立即更新内存，磁盘写入由进程级缓存处理，不随页面关闭取消。
+        startupCache?.stageDisplayed(cacheIdentity, category?.route ?: "recommend", cursor.snapshot())
     }
 
     override fun detail(series: Series) = timed("detail") { repository.detail(series) }
@@ -284,6 +288,7 @@ internal class PublicFeedBackend(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        flushDisplayed()
         // Idle TLS socket closure may write close_notify. Never do it on Android's UI thread.
         Thread(
                 {

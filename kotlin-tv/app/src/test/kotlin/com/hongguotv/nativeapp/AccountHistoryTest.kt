@@ -26,6 +26,81 @@ class AccountHistoryTest {
     }
 
     @Test
+    fun validatedProfileUnblocksHomeBeforeHistoryAndLogoutDiscardsLateRows() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val account = AccountController(controller.get()) {}
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        fun drain(name: String) {
+            val worker = AccountController::class.java.getDeclaredField(name).apply { isAccessible = true }
+                .get(account) as java.util.concurrent.ExecutorService
+            worker.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+        try {
+            drain("worker")
+            val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+                val response = if (chain.request().url.encodedPath.contains("user/info")) {
+                    """{"code":0,"data":{"biz_user_id":"1","user_name":"测试"}}"""
+                } else {
+                    entered.countDown()
+                    check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    """{"code":0,"video_data":[]}"""
+                }
+                okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200).message("OK").body(response.toResponseBody()).build()
+            }.build()
+            field(account, "client", CloudAccountClient(http))
+            field(account, "credentials", AccountCredentials("test-only"))
+            account.refreshHistory()
+            assertTrue(account.recommendationLoading)
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertFalse(account.recommendationLoading)
+            assertTrue(account.historyLoading)
+            assertNotNull(account.recommendationCredentials())
+            AccountController::class.java.getDeclaredMethod("logout").apply { isAccessible = true }.invoke(account)
+            release.countDown()
+            drain("historyWorker")
+            assertFalse(account.signedIn)
+            assertFalse(account.historyLoading)
+            assertFalse(account.historyReady)
+        } finally {
+            release.countDown()
+            account.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun cancellingPendingQrLeavesAccountMenuUsable() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val account = AccountController(controller.get()) {}
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val worker = AccountController::class.java.getDeclaredField("worker").apply { isAccessible = true }
+            .get(account) as java.util.concurrent.ExecutorService
+        try {
+            worker.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            worker.submit { gate.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+            AccountController::class.java.getDeclaredMethod("qrLogin").apply { isAccessible = true }.invoke(account)
+            assertTrue(account.showing)
+            org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().cancel()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            gate.countDown()
+            worker.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertFalse(account.showing)
+            account.show()
+            assertTrue(account.showing)
+        } finally {
+            gate.countDown()
+            account.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun accountTabShowsCloudRowsWhileRecentTabKeepsDeviceRows() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
@@ -100,6 +175,9 @@ class AccountHistoryTest {
             val worker = AccountController::class.java.getDeclaredField("worker").apply { isAccessible = true }
                 .get(account) as java.util.concurrent.ExecutorService
             worker.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            val historyWorker = AccountController::class.java.getDeclaredField("historyWorker").apply { isAccessible = true }
+                .get(account) as java.util.concurrent.ExecutorService
+            historyWorker.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
         }
         try {

@@ -532,7 +532,11 @@ class MainActivity : Activity() {
             if (homeFeedIdentity != cloudAccount.recommendationIdentity) {
                 homeFeedState.refresh(resetRecommendations = true)
                 homeFeedIdentity = cloudAccount.recommendationIdentity
-                if (homeFeed != null || (screen == "catalog" && tab == 0 && library.isLoaded)) showCatalog()
+                if (homeFeed != null || (screen == "catalog" && tab == 0 && library.isLoaded)) {
+                    val focusedTab = nav.indexOfFirst { it.hasFocus() }
+                    showCatalog(focusNav = focusedTab >= 0)
+                    if (focusedTab >= 0) nav.getOrNull(focusedTab)?.requestFocus()
+                }
             }
             homeFeed?.refreshAccountLabel()
             relatedSection?.refreshLabels()
@@ -558,12 +562,13 @@ class MainActivity : Activity() {
                 }
             }
             if (screen == "catalog" && accountCatalog() && library.isLoaded) {
-                val focusNav = nav.any { it.hasFocus() }
+                val focusedTab = nav.indexOfFirst { it.hasFocus() }
                 val focusSource = sourceButtons.indexOfFirst { it.hasFocus() }
                 val focusFilter = reservationFilters.indexOfFirst { it.hasFocus() }
                 val focusManage = historyManage?.hasFocus() == true
-                showCatalog(focusNav = focusNav)
-                if (focusSource >= 0) sourceButtons.getOrNull(focusSource)?.requestFocus()
+                showCatalog(focusNav = focusedTab >= 0)
+                if (focusedTab >= 0) nav.getOrNull(focusedTab)?.requestFocus()
+                else if (focusSource >= 0) sourceButtons.getOrNull(focusSource)?.requestFocus()
                 else if (focusFilter >= 0) reservationFilters.getOrNull(focusFilter)?.requestFocus()
                 else if (focusManage) historyManage?.requestFocus()
                 if (cloudAccount.signedIn) {
@@ -784,9 +789,7 @@ class MainActivity : Activity() {
     private fun error(parent: LinearLayout, problem: Throwable, focusRetry: Boolean = true, retry: () -> Unit) {
         message(parent, "暂时无法加载，请检查网络后重试。")
         val detail =
-            if (problem is java.net.UnknownHostException) "无法连接内容网站"
-            else if (problem is java.net.SocketTimeoutException) "连接超时"
-            else problem.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(160)
+            networkErrorText(problem) ?: problem.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(160)
         parent.addView(text(detail, 13f, muted))
         val button = addButton(parent, "重试", onClick = retry)
         if (focusRetry) button.requestFocus()
@@ -1007,16 +1010,15 @@ class MainActivity : Activity() {
                 item.setTypeface(null, if (focused || index == tab) Typeface.BOLD else Typeface.NORMAL)
             }
             paint(false)
+            val selectTab = Runnable {
+                if (screen == "catalog" && nav.getOrNull(index) === item && item.hasFocus() && index != tab)
+                    switchTab(index)
+            }
             item.setOnFocusChangeListener { _, focused ->
                 paint(focused)
-                if (focused && index != tab) {
-                    // 焦点回调结束后再重建页面，忽略快速移动时已经离开的栏目。
-                    main.post {
-                        if (screen == "catalog" && nav.getOrNull(index) === item && item.hasFocus() && index != tab) {
-                            switchTab(index)
-                        }
-                    }
-                }
+                main.removeCallbacks(selectTab)
+                // 只加载停留的栏目，逐项经过时仍立即显示焦点。
+                if (focused && index != tab) main.postDelayed(selectTab, 150L)
             }
             nav += item
         }
@@ -1041,7 +1043,14 @@ class MainActivity : Activity() {
             homeFeedIdentity = cloudAccount.recommendationIdentity
             if (cloudAccount.recommendationLoading) {
                 container.addView(text("正在恢复账号推荐…", 18f, muted))
-                if (focusNav) nav[0].requestFocus()
+                val recent = library.history().firstOrNull { !library.watched(it.series.id) }
+                val entry = addButton(container, recent?.let { "本机继续观看 · ${it.series.title}" } ?: "查看观看历史") {
+                    if (recent != null) openDetail(recent.series, resume = true)
+                    else switchTab(4)
+                }
+                entry.nextFocusUpId = nav[0].id
+                nav[0].nextFocusDownId = entry.id
+                if (focusNav) nav[0].requestFocus() else entry.requestFocus()
                 return
             }
             val feed =
@@ -1057,8 +1066,8 @@ class MainActivity : Activity() {
                         account = cloudAccount.recommendationCredentials(),
                         startupCache = cloudAccount.recommendationStartupCache(),
                     ),
-                    Media3TrialPlayback(this),
                     autoPreview = library.homeAutoplay,
+                    artwork = artwork,
                 )
             homeFeed = feed
             container.addView(feed, lp(-1, 0).apply { weight = 1f })
@@ -3546,7 +3555,6 @@ class MainActivity : Activity() {
         )
             return
         val id = data.episodes[episodeIndex + 1]
-        val metadataAhead = data.episodes.drop(episodeIndex + 2).take(2)
         val quality = library.maxQuality
         val key = "$id:$quality"
         queuePreparedRelay(id, quality)
@@ -3602,6 +3610,7 @@ class MainActivity : Activity() {
                 !networkAvailable()
         )
             return
+        val metadataAhead = data.episodes.drop(episodeIndex + 2).take(2)
         cancelPrefetch()
         prefetchedFor = key
         if (relayNeeded) {
@@ -6370,6 +6379,17 @@ class MainActivity : Activity() {
     override fun onBackPressed() = goBack()
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // 快速移到目标栏目后立即按下，先切换再由新页面处理方向键。
+        if (screen == "catalog" && event.action == KeyEvent.ACTION_DOWN &&
+            event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+            val target = nav.indexOfFirst { it.hasFocus() }
+            if (target >= 0 && target != tab) {
+                switchTab(target)
+                val entryId = nav.getOrNull(target)?.nextFocusDownId ?: View.NO_ID
+                if (entryId != View.NO_ID && root.findViewById<View>(entryId)?.requestFocus() == true)
+                    return true
+            }
+        }
         if (screen == "player") {
             if (panel && !playError && event.action == KeyEvent.ACTION_DOWN) showHud()
             val key = event.keyCode

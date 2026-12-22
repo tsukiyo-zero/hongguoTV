@@ -133,6 +133,9 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     private var reservations = emptyMap<Boolean, ReservationState>()
     private var status = "未登录"
     private var busy = false
+    @Volatile private var taskId = 0L
+    private val historyWorker = Executors.newSingleThreadExecutor()
+    private var refreshingHistory = false
     private var lastUpload = 0L
     private var lastEpisode = ""
     private var pending: Pair<CloudProgress, Int>? = null
@@ -144,7 +147,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     internal fun recommendationCredentials() = credentials?.takeIf { profile != null }
 
     internal val recommendationLoading
-        get() = !accountRestored || (credentials != null && profile == null && busy)
+        get() = !accountRestored || (credentials != null && profile == null && (busy || refreshingHistory))
 
     // 未确认身份时不能让临时 guest 清空已保存的账号推荐游标。
     internal fun recommendationStartupCache(): FeedStartupCache? =
@@ -164,7 +167,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         get() = status
 
     val historyLoading
-        get() = busy
+        get() = refreshingHistory
 
     val historyReady
         get() = signedIn && historyLoaded
@@ -405,14 +408,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     }
 
     private fun safeError(error: Throwable) =
-        when (error) {
-            is java.net.SocketTimeoutException -> "账号接口连接超时，请稍后重试"
-            is java.net.UnknownHostException -> "无法连接账号接口，请检查网络"
-            else ->
-                error.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(150).ifBlank {
-                    "账号操作失败"
-                }
-        }
+        networkErrorText(error) ?: error.message.orEmpty()
+            .replace(Regex("https?://\\S+"), "[地址]").take(150).ifBlank { "账号操作失败" }
 
     fun progress(id: String): CloudProgress? =
         if (credentials != null) history.firstOrNull { it.series.id == id } else null
@@ -833,6 +830,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         reservations = emptyMap()
         acceptedReservations.clear()
         generation++
+        refreshingHistory = false
         status = "已登录，正在读取云端记录"
         lastUpload = 0
         lastEpisode = ""
@@ -845,10 +843,28 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     }
 
     private fun qrLogin() {
+        if (closed || busy) return
         val login = WebLogin(http)
+        val loadingId = taskId + 1
+        fun cancelLoading() {
+            if (taskId != loadingId || !busy) return
+            login.cancel()
+            taskId++
+            busy = false
+            status = "已取消扫码登录"
+        }
+        showDialog(
+            AlertDialog.Builder(activity)
+                .setTitle("正在获取登录二维码…")
+                .setNegativeButton("取消") { _, _ -> cancelLoading() }
+                .setOnCancelListener { cancelLoading() }
+        )
+        val loadingDialog = dialog
         task(
             { login.qr() },
             { qr ->
+                loadingDialog?.setOnCancelListener(null)
+                loadingDialog?.dismiss()
                 val bitmap =
                     android.graphics.BitmapFactory.decodeByteArray(qr.image, 0, qr.image.size)
                 if (bitmap == null) {
@@ -973,6 +989,15 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                 }
                 main.postDelayed({ poll() }, 1500)
             },
+            { error ->
+                showDialog(
+                    AlertDialog.Builder(activity)
+                        .setTitle("获取二维码失败")
+                        .setMessage(safeError(error))
+                        .setPositiveButton("重试") { _, _ -> qrLogin() }
+                        .setNegativeButton("返回", null)
+                )
+            },
         )
     }
 
@@ -983,12 +1008,13 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     ) {
         if (busy || closed) return
         busy = true
+        val currentTask = ++taskId
         val token = generation
         worker.execute {
-            if (closed || token != generation) return@execute
+            if (closed || token != generation || currentTask != taskId) return@execute
             val result = runCatching(action)
             main.post {
-                if (closed || token != generation) return@post
+                if (closed || token != generation || currentTask != taskId) return@post
                 busy = false
                 result.onSuccess(success).onFailure {
                     status = safeError(it)
@@ -1000,27 +1026,46 @@ class AccountController(private val activity: Activity, private val play: (Cloud
 
     private fun refresh(showResult: Boolean) {
         val account = credentials ?: return
-        if (busy || closed) return
+        if (refreshingHistory || busy || closed) return
+        refreshingHistory = true
         status = "正在读取账号观看历史…"
-        task(
-            { client.profile(account) to client.history(account) },
-            { (user, rows) ->
-                profile = user
-                historyLoaded = true
-                history =
-                    rows.distinctBy { it.series.id }.sortedByDescending { it.updatedAt }.take(50)
-                status = "已读取 ${rows.size} 部云端观看记录"
-                changed()
-                if (showResult) {
-                    toast(status)
-                    show()
+        val token = generation
+        val original = history
+        historyWorker.execute {
+            if (closed || token != generation) return@execute
+            val result = runCatching {
+                val user = client.profile(account)
+                // 身份已确认即可恢复推荐，慢速历史请求不再阻塞首屏。
+                main.post {
+                    if (!closed && token == generation) {
+                        val initialProfile = profile == null
+                        profile = user
+                        if (initialProfile) changed()
+                    }
                 }
-            },
-            {
+                if (closed || token != generation) return@execute
+                client.history(account)
+            }
+            main.post {
+                if (closed || token != generation) return@post
+                refreshingHistory = false
+                result.onSuccess { rows ->
+                    // 保留刷新期间刚上传的播放进度。
+                    val updates = if (history === original) emptyList() else history.filter { it !in original }
+                    history = (updates + rows).distinctBy { it.series.id }.sortedByDescending { it.updatedAt }.take(50)
+                    historyLoaded = true
+                    status = "已读取 ${rows.size} 部云端观看记录"
+                    if (showResult) {
+                        toast(status)
+                        if (!showing) show()
+                    }
+                }.onFailure {
+                    status = safeError(it)
+                    toast(status)
+                }
                 changed()
-                toast(safeError(it))
-            },
-        )
+            }
+        }
         changed()
     }
 
@@ -1050,6 +1095,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         accountRestored = true
         accountRestoreFailed = false
         generation++
+        refreshingHistory = false
         busy = false
         credentials = null
         profile = null
@@ -1127,6 +1173,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             http.connectionPool.evictAll()
             http.dispatcher.executorService.shutdown()
         }
+        historyWorker.shutdownNow()
         worker.shutdown()
     }
 }

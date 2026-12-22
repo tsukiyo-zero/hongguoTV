@@ -26,10 +26,24 @@ internal class HomeFeedScreen(
     private val favorite: (Series, View) -> Unit,
     private val favoriteLabel: (String) -> String,
     private val backend: FeedBackend,
-    private val playback: TrialPlayback,
+    private val suppliedPlayer: TrialPlayback? = null,
     private val autoPreview: Boolean = true,
+    private val artwork: ArtworkLoader? = null,
+    private val lowRam: Boolean = activity.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true,
 ) : LinearLayout(activity), Closeable {
+    // 作品列表和封面可先显示，只有首集可播时才创建实际播放器。
+    private val playerHolder = lazy {
+        (suppliedPlayer ?: Media3TrialPlayback(activity)).also { player ->
+            stage.addView(player.view, 0, FrameLayout.LayoutParams(-1, -1))
+            bindPlayer(player)
+        }
+    }
+    private val playback: TrialPlayback get() = playerHolder.value
     private val main = Handler(Looper.getMainLooper())
+    private val poster = ImageView(activity).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        visibility = View.GONE
+    }
     private val worker = Executors.newFixedThreadPool(2)
     private var generation = 0
     private var scope: RequestScope? = null
@@ -120,6 +134,7 @@ internal class HomeFeedScreen(
                 if (!state.recommendation) {
                     clearCurrent()
                     clearCache()
+                    manuallyStarted = null
                     state.recommend()
                     describe()
                     if (state.current != null) loadCurrent() else loadPage(false)
@@ -132,6 +147,7 @@ internal class HomeFeedScreen(
                 clearCurrent()
                 clearCache()
                 val restart = exhaustedCursors.remove(state.recommendationCursor)
+                manuallyStarted = null
                 state.refresh(restartCurrentSource = restart)
                 describe()
                 loadPage(false, resetSource = restart)
@@ -157,7 +173,7 @@ internal class HomeFeedScreen(
         stage.isClickable = true
         stage.setPadding(dp(3), dp(3), dp(3), dp(3))
         stage.background = TvStyle.shape(activity, Color.BLACK)
-        stage.addView(playback.view, FrameLayout.LayoutParams(-1, -1))
+        stage.addView(poster, FrameLayout.LayoutParams(-1, -1))
         tag.setPadding(dp(12), dp(8), dp(12), dp(8))
         tag.background = TvStyle.shape(activity, Color.argb(210, 11, 15, 21))
         stage.addView(
@@ -218,7 +234,7 @@ internal class HomeFeedScreen(
             button("账户收藏") {
                 state.current?.let {
                     state.userPaused = true
-                    playback.pause()
+                    if (playerHolder.isInitialized()) playback.pause()
                     remember()
                     paintActions()
                     favorite(it, favoriteButton)
@@ -271,6 +287,11 @@ internal class HomeFeedScreen(
                 else -> false
             }
         }
+        describe()
+        paintActions()
+    }
+
+    private fun bindPlayer(playback: TrialPlayback) {
         playback.onError = { error -> lastPlaybackError = error }
         playback.status = { value ->
             if (!closed && clip != null)
@@ -306,8 +327,6 @@ internal class HomeFeedScreen(
                     }
                 }
         }
-        describe()
-        paintActions()
     }
 
     // 设置进入首页时的初始焦点，并在应用位于前台时启动试播流程。
@@ -321,7 +340,7 @@ internal class HomeFeedScreen(
             override fun run() {
                 if (!active || closed) return
                 prefetchUpcoming()
-                main.postDelayed(this, 250)
+                main.postDelayed(this, if (lowRam) 750L else 250L)
             }
         }
 
@@ -329,7 +348,7 @@ internal class HomeFeedScreen(
         if (closed || active) return
         active = true
         main.removeCallbacks(prefetchPoll)
-        main.postDelayed(prefetchPoll, 250)
+        if (autoPreview) main.postDelayed(prefetchPoll, if (lowRam) 750L else 250L)
         if (clip != null) {
             if (!state.userPaused && !state.ended) playback.resume()
             paintActions()
@@ -339,10 +358,11 @@ internal class HomeFeedScreen(
 
     fun pause() {
         if (closed) return
+        backend.flushDisplayed()
         remember()
         active = false
         main.removeCallbacks(prefetchPoll)
-        playback.pause()
+        if (playerHolder.isInitialized()) playback.pause()
         cancelRequest()
         cancelPrefetch()
         paintActions()
@@ -372,6 +392,7 @@ internal class HomeFeedScreen(
                 trialRecovery != null -> "立即重试试播"
                 loading -> "正在准备试播…"
                 failed || state.current == null -> "重试试播"
+                !autoPreview && clip == null -> "开始试播"
                 state.ended -> "重新试播"
                 state.userPaused -> "继续试播"
                 else -> "暂停试播"
@@ -450,10 +471,11 @@ internal class HomeFeedScreen(
         keepPlayer: Boolean = false,
         keepPrefetch: Boolean = false,
     ) {
+        poster.visibility = View.GONE
         remember()
         cancelRequest()
         if (!keepPrefetch) cancelPrefetch()
-        if (!keepPlayer) playback.clear()
+        if (!keepPlayer && playerHolder.isInitialized()) playback.clear()
         clip?.let {
             if (retain && !failed) {
                 cachedTrials.put(it.detail.series.id, CachedTrial(it))?.let(::closeCached)
@@ -567,7 +589,7 @@ internal class HomeFeedScreen(
                         failed = true
                         status.visibility = View.VISIBLE
                         val message =
-                            error.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(90)
+                            networkErrorText(error) ?: error.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(90)
                         if (error is NoNewRecommendationsException) {
                             exhaustedCursors += requestedCursor
                             status.text = "推荐接口未返回新作品 · 最近已去重 ${error.rememberedCount} 部\n可稍后换一批，或切换漫剧、真人剧继续发现"
@@ -625,6 +647,15 @@ internal class HomeFeedScreen(
         failed = false
         describe()
         status.visibility = View.VISIBLE
+        if (!autoPreview && manuallyStarted != series.id) {
+            manuallyStarted = null
+            state.userPaused = true
+            poster.visibility = View.VISIBLE
+            artwork?.load(poster, series.cover, ArtworkLoader.PRIORITY_FOCUSED, dp(360), dp(540))
+            status.text = "已关闭自动试播 · 按确定选择开始试播或观看剧集"
+            paintActions()
+            return
+        }
         status.text = statusHint ?: "正在准备第一集试播…"
         trimCache()
         val cached = takeCached(series.id)
@@ -700,6 +731,7 @@ internal class HomeFeedScreen(
 
     /** 保留前一部与后三部缓存；当前就绪后先准备下一部，稳定三秒、六秒后再扩展。 */
     private fun prefetchUpcoming() {
+        if (!autoPreview) return
         if (
             closed ||
                 !active ||
@@ -720,12 +752,14 @@ internal class HomeFeedScreen(
             prefetchReadyAt = now
         }
         val depth = when {
+            lowRam -> 1
             now - prefetchReadyAt >= 6000 -> 3
             now - prefetchReadyAt >= 3000 -> 2
             else -> 1
         }
-        val upcoming = state.items.drop(state.index + 1).take(3)
-        val next = upcoming.take(depth).firstOrNull { it.id !in cachedTrials && it.id !in attemptedPrefetch }
+        val items = state.items
+        val upcoming = items.subList(state.index + 1, minOf(state.index + 1 + depth, items.size))
+        val next = upcoming.firstOrNull { it.id !in cachedTrials && it.id !in attemptedPrefetch }
         if (next == null) {
             if (
                 upcoming.size < depth &&
@@ -818,9 +852,10 @@ internal class HomeFeedScreen(
             return
         }
         val target = state.items.getOrNull(state.index + delta) ?: return
+        if (!autoPreview) manuallyStarted = null
         val ready = takeCached(target.id)
         clearCurrent(
-            retain = true,
+            retain = autoPreview,
             keepPlayer = ready != null,
             keepPrefetch = target.id == prefetchTarget,
         )
@@ -868,6 +903,7 @@ internal class HomeFeedScreen(
     private fun changeType(category: DramaCategory) {
         if (!state.recommendation && state.category == category) return
         clearCurrent()
+        manuallyStarted = null
         state.select(category)
         clearCache()
         actions.visibility = View.GONE
@@ -884,7 +920,7 @@ internal class HomeFeedScreen(
         closed = true
         active = false
         stage.keepScreenOn = false
-        playback.release()
+        if (playerHolder.isInitialized()) playback.release() else suppliedPlayer?.release()
         backend.close()
         worker.shutdownNow()
     }
