@@ -10,7 +10,6 @@ import com.hongguotv.core.*
 import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
@@ -296,7 +295,7 @@ class PlaybackQueueTest {
                     job.isCancelled,
                 )
                 finish.countDown()
-                (get(activity, "workJob") as Future<*>).get(5, TimeUnit.SECONDS)
+                checkNotNull((get(activity, "pageWork") as PageWork).workJob).get(5, TimeUnit.SECONDS)
                 ShadowLooper.idleMainLooper()
                 invoke(activity, "playbackFirstFrame")
                 assertEquals(android.view.View.GONE, (get(activity, "hud") as LinearLayout).visibility)
@@ -426,7 +425,7 @@ class PlaybackQueueTest {
             val done: (Any) -> Unit = { events.add(it.toString()) }
             val failed: (Throwable) -> Unit = { events.add("failed") }
             work.invoke(activity, action, done, failed)
-            (get(activity, "workJob") as Future<*>).get(5, TimeUnit.SECONDS)
+            checkNotNull((get(activity, "pageWork") as PageWork).workJob).get(5, TimeUnit.SECONDS)
         }
         submit { java.io.Closeable { events.add("closed") } }
         submit { throw java.io.IOException("过期请求") }

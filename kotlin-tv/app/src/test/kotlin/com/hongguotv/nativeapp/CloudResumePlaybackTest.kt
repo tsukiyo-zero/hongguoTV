@@ -5,7 +5,6 @@ import android.view.ViewGroup
 import android.widget.TextView
 import com.hongguotv.core.*
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import okhttp3.*
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -96,7 +95,7 @@ class CloudResumePlaybackTest {
             )
             .apply { isAccessible = true }
             .invoke(activity, series, resume, true, remote, false, resumeLatest)
-        (get(activity, "workJob") as? Future<*>)?.get(5, TimeUnit.SECONDS)
+        (get(activity, "pageWork") as PageWork).workJob?.get(5, TimeUnit.SECONDS)
         ShadowLooper.idleMainLooper()
     }
 
@@ -118,7 +117,7 @@ class CloudResumePlaybackTest {
             val grid = (get(activity, "continuousCatalog") as ContinuousCatalogView).grid
             grid.setSelection(1)
             grid.performItemClick(View(activity), 1, grid.adapter.getItemId(1))
-            (get(activity, "workJob") as? Future<*>)?.get(5, TimeUnit.SECONDS)
+            (get(activity, "pageWork") as PageWork).workJob?.get(5, TimeUnit.SECONDS)
             ShadowLooper.idleMainLooper()
             assertEquals("detail", get(activity, "screen"))
 
@@ -141,7 +140,7 @@ class CloudResumePlaybackTest {
             fun card() = (get(activity, "catalogCards") as Map<*, *>)[series.id] as View
             assertTrue(card().requestFocus())
             assertTrue(card().performClick())
-            (get(activity, "workJob") as? Future<*>)?.get(5, TimeUnit.SECONDS)
+            (get(activity, "pageWork") as PageWork).workJob?.get(5, TimeUnit.SECONDS)
             ShadowLooper.idleMainLooper()
             assertEquals("detail", get(activity, "screen"))
 

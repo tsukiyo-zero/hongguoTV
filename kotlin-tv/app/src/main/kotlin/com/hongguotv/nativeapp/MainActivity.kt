@@ -154,9 +154,7 @@ class MainActivity : Activity() {
     private var readySince = 0L
     private lateinit var artwork: ArtworkLoader
 
-    private data class DeferredUi(val apply: () -> Unit, val discard: () -> Unit = {})
-
-    private var deferredWork: DeferredUi? = null
+    private val pageWork = PageWork(io, main, { foreground }, { isDestroyed }, { generation })
     private var initialCatalogPending = true
     private var restoreStoppedPage = false
     private var pendingDetail: Series? = null
@@ -169,8 +167,6 @@ class MainActivity : Activity() {
     private var seasonPending = false
     private var detailAutoplay = true
     private var libraryLoadError: Throwable? = null
-    private var workScope: RequestScope? = null
-    private var workJob: java.util.concurrent.Future<*>? = null
     private val playbackLifecycle = PlaybackLifecycle()
     private lateinit var playbackTitle: TextView
     private var directPlayback = false
@@ -180,13 +176,13 @@ class MainActivity : Activity() {
     private var collectionBack: View? = null
     private val pageSize = 20
     private var continuousCatalog: ContinuousCatalogView? = null
-    private val continuousPositions = linkedMapOf<String, ContinuousCatalogView.Position>()
+    private val continuousPositions = PositionCache<ContinuousCatalogView.Position>()
     private var continuousKey = ""
     private var catalogScroll: ScrollView? = null
     private var catalogBody: LinearLayout? = null
     private var homePosition: HomeScreen.Position? = null
     private var catalogPageKey = ""
-    private val scrollPositions = mutableMapOf<String, Int>()
+    private val scrollPositions = PositionCache<Int>()
     private val catalogCards = linkedMapOf<String, View>()
     private val cardImages = linkedMapOf<String, Pair<ImageView, String>>()
     private val homeFeedState = DramaFeedState()
@@ -646,14 +642,8 @@ class MainActivity : Activity() {
     }
 
     private fun cancelWork() {
-        deferredWork?.discard?.invoke()
-        deferredWork = null
-        workScope?.cancel()
-        workScope = null
-        workJob?.cancel(true)
-        workJob = null
+        pageWork.cancel()
         prefetch.cancelPromotedPreparation()
-        (io as? java.util.concurrent.ThreadPoolExecutor)?.purge()
     }
 
     private fun invalidatePage() {
@@ -676,9 +666,6 @@ class MainActivity : Activity() {
             view.close()
         }
         continuousCatalog = null
-        while (continuousPositions.size > 20) continuousPositions.remove(
-            continuousPositions.keys.first()
-        )
         homeFeed?.close()
         homeFeed = null
         relatedSection = null
@@ -710,35 +697,8 @@ class MainActivity : Activity() {
 
     // 后台执行耗时任务；回到主线程前校验页面代次，避免旧请求覆盖新页面。
     private fun <T> work(action: () -> T, done: (T) -> Unit, failed: (Throwable) -> Unit) {
-        cancelWork()
-        val ticket = generation
-        val scope = RequestScope()
-        workScope = scope
-        workJob =
-            io.submit {
-                try {
-                    val result = scope.run(action)
-                    main.post {
-                        val discard = {
-                            if (result is java.io.Closeable) result.close()
-                            Unit
-                        }
-                        // 同页替换请求不会改变页面代次，仍需核对请求归属。
-                        if (isDestroyed || generation != ticket || workScope !== scope) discard()
-                        else if (foreground) done(result)
-                        else {
-                            deferredWork?.discard?.invoke()
-                            deferredWork = DeferredUi({ done(result) }, discard)
-                        }
-                    }
-                } catch (e: Exception) {
-                    main.post {
-                        if (!isDestroyed && generation == ticket && workScope === scope) {
-                            if (foreground) failed(e) else deferredWork = DeferredUi({ failed(e) })
-                        }
-                    }
-                }
-            }
+        prefetch.cancelPromotedPreparation()
+        pageWork.start(action, done, failed)
     }
 
     private fun message(parent: LinearLayout, label: String) {
@@ -6242,9 +6202,7 @@ class MainActivity : Activity() {
                         )
                 }
             } else {
-                val waiting = deferredWork
-                deferredWork = null
-                waiting?.apply?.invoke()
+                pageWork.resume()
             }
             homeFeed?.resume()
             if (screen == "catalog" && tab != 0) favoriteMonitor.check()
