@@ -81,6 +81,64 @@ class CloudResumePlaybackTest {
         }
     }
 
+    private fun seasonEnd(prefetch: Boolean, enabled: Boolean = true, cancel: Boolean = false, ready: Boolean = false) =
+        fixture { activity, library, _ ->
+            val current = Detail(Series("7691938290202577944", "公路求生榜一第一季"), List(132) { (101 + it).toString() })
+            val second = "7700477891418524696"
+            library.autoNext = true
+            library.seasonAutoplay = enabled
+            set(activity, "screen", "player")
+            set(activity, "detail", current)
+            set(activity, "episodeIndex", 131)
+            set(activity, "playbackText", TextView(activity))
+            val queries = java.util.concurrent.atomic.AtomicInteger()
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                val body = when {
+                    request.url.encodedPath.contains("/plan/") -> {
+                        queries.incrementAndGet()
+                        """{"code":0,"data":[{"show_type":547,"video_data":[{"series_id":"$second","title":"公路求生榜一第二季","content_type":1004,"episode_cnt":172,"season_index":2}]}]}"""
+                    }
+                    request.url.encodedPath == "/detail" ->
+                        """<script>_ROUTER_DATA={"loaderData":{"detail_page":{"seriesDetail":{"series_id":"$second","series_name":"公路求生榜一第二季","vid_list":["301","302"]}}}};</script>"""
+                    else -> """{"Code":110001}"""
+                }
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
+                    .message("fixture").body(body.toResponseBody()).build()
+            }.build()
+            set(activity, "repository", ContentRepository(http, playbackSession = testPlaybackDeviceSession()))
+            fun invoke(name: String) = MainActivity::class.java.getDeclaredMethod(name, Detail::class.java)
+                .apply { isAccessible = true }.invoke(activity, current)
+            val page = get(activity, "pageWork") as PageWork
+            if (prefetch) invoke("offerNextSeason")
+            if (ready) {
+                checkNotNull(page.workJob).get(5, TimeUnit.SECONDS)
+                ShadowLooper.idleMainLooper()
+                val banner = get(activity, "seasonBanner") as TextView
+                assertTrue(banner.text.contains("本季结束后播放《公路求生榜一第二季》"))
+                assertEquals(View.VISIBLE, banner.visibility)
+            }
+            invoke("finishSeason")
+            if (cancel) MainActivity::class.java.getDeclaredMethod("cancelNextSeason")
+                .apply { isAccessible = true }.invoke(activity)
+            repeat(if (ready) 1 else 2) {
+                page.workJob?.get(5, TimeUnit.SECONDS)
+                ShadowLooper.idleMainLooper()
+            }
+            if (enabled && !cancel) {
+                assertEquals(second, (get(activity, "detail") as Detail).series.id)
+                assertPlayback(activity, 0, 0L)
+                assertEquals(true, get(activity, "requestedAutoplay"))
+            } else assertEquals(current, get(activity, "detail"))
+            assertEquals(if (enabled) 1 else 0, queries.get())
+        }
+
+    @Test fun preparedSeasonShowsBannerThenPlaysFromStart() = seasonEnd(true, ready = true)
+    @Test fun endBeforeFirstTickLoadsSeasonTwo() = seasonEnd(false)
+    @Test fun endWhileLookupPendingContinuesOnce() = seasonEnd(true)
+    @Test fun cancelledLookupCannotStartSeasonTwo() = seasonEnd(true, cancel = true)
+    @Test fun disabledSeasonAutoplayMakesNoRequest() = seasonEnd(false, enabled = false)
+
     private fun open(activity: MainActivity, resume: Boolean, remote: CloudProgress? = null, resumeLatest: Boolean = false) {
         MainActivity::class
             .java

@@ -60,6 +60,7 @@ class PlaybackQueueTest {
     private class QueuePlayer {
         val items = mutableListOf(MediaItem.Builder().setMediaId("101").build())
         val calls = mutableListOf<String>()
+        var state = Player.STATE_READY
         var index = 0
         val player =
             Proxy.newProxyInstance(
@@ -73,7 +74,7 @@ class PlaybackQueueTest {
                     "getCurrentMediaItemIndex" -> index
                     "getCurrentPosition" -> 0L
                     "getDuration" -> 90000L
-                    "getPlaybackState" -> Player.STATE_READY
+                    "getPlaybackState" -> state
                     "getPlaybackParameters" -> PlaybackParameters(1f)
                     "getPlayWhenReady",
                     "isPlaying" -> true
@@ -152,6 +153,20 @@ class PlaybackQueueTest {
             set(activity, "foreground", false)
             controller.destroy()
         }
+    }
+
+    @Test fun seasonSettingHintOnlyAtEndOfFinalEpisode() = fixture { activity, fake, library, _ ->
+        library.seasonAutoplay = false
+        fake.state = Player.STATE_ENDED
+        val status = get(activity, "playbackText") as TextView
+        invoke(activity, "updatePlaybackText")
+        assertFalse(status.text.contains("跨季"))
+        set(activity, "episodeIndex", 2)
+        invoke(activity, "updatePlaybackText")
+        assertTrue(status.text.contains("跨季自动连播未开启"))
+        library.seasonAutoplay = true
+        invoke(activity, "updatePlaybackText")
+        assertFalse(status.text.contains("未开启"))
     }
 
     @Test

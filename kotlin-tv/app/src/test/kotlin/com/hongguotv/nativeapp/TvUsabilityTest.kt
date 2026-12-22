@@ -65,7 +65,7 @@ class TvUsabilityTest {
             MainActivity::class.java.getDeclaredMethod("cancelNextSeason").apply { isAccessible = true }.invoke(activity)
             assertNull(get(activity, "seasonBanner"))
             assertNull(banner.parent)
-            assertFalse(get(activity, "seasonPending") as Boolean)
+            assertEquals("IDLE", get(activity, "seasonState").toString())
             offer.invoke(activity, current)
             checkNotNull(pageWork.workJob).get(5, TimeUnit.SECONDS)
             ShadowLooper.idleMainLooper()

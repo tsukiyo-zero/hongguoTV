@@ -163,7 +163,9 @@ class MainActivity : Activity() {
     private var seasonBanner: TextView? = null
     private var nextSeasonWork: RelatedWork? = null
     private var seasonSuppressed = false
-    private var seasonPending = false
+    private enum class SeasonState { IDLE, CHECKING, CHECKED, WAITING, LOADING, FAILED, UNMATCHED }
+    private var seasonState = SeasonState.IDLE
+    private val switchingSeason get() = seasonState == SeasonState.WAITING || seasonState == SeasonState.LOADING
     private var detailAutoplay = true
     private var libraryLoadError: Throwable? = null
     private val playbackLifecycle = PlaybackLifecycle()
@@ -3306,10 +3308,10 @@ class MainActivity : Activity() {
                         requestedAutoplay = false
                         p.pause()
                         playbackText.text = "本集已结束"
-                        showPanel()
                         if (continueSeason && foreground && !pausedForLifecycle && !sleepStopped &&
                             library.autoNext && episodeIndex == data.episodes.lastIndex
                         ) finishSeason(data)
+                        showPanel()
                     }
                 }
             }
@@ -5496,7 +5498,14 @@ class MainActivity : Activity() {
             when {
                 android.os.SystemClock.uptimeMillis() < seekFeedbackUntil -> seekFeedback
                 p.playbackState == Player.STATE_BUFFERING -> "缓冲中"
-                p.playbackState == Player.STATE_ENDED -> "本集已结束"
+                p.playbackState == Player.STATE_ENDED -> when (seasonState) {
+                    SeasonState.WAITING -> "正在查找下一季…"
+                    SeasonState.LOADING -> "正在加载下一季…"
+                    SeasonState.FAILED -> "下一季暂时无法加载，请稍后手动选择"
+                    SeasonState.UNMATCHED -> "未找到可自动连播的下一季"
+                    else -> if (episodeIndex == detail?.episodes?.lastIndex && library.autoNext &&
+                        !library.seasonAutoplay) "本季已结束 · 跨季自动连播未开启" else "本集已结束"
+                }
                 !p.playWhenReady -> "已暂停"
                 else -> "正在播放"
             }
@@ -5508,6 +5517,7 @@ class MainActivity : Activity() {
     }
 
     private fun requestPlayback(play: Boolean) {
+        if (switchingSeason) cancelNextSeason()
         requestedAutoplay = play
         pausedForLifecycle = !play
         if (play) sleepStopped = false
@@ -5536,6 +5546,7 @@ class MainActivity : Activity() {
         )
 
     private fun seekTo(position: Long) {
+        if (switchingSeason) cancelNextSeason()
         val p = player ?: return
         if (!playbackReady || p.duration <= 0) return
         main.removeCallbacks(seekRunnable)
@@ -5647,6 +5658,7 @@ class MainActivity : Activity() {
     }
 
     private fun seek(direction: Int, repeat: Int) {
+        if (switchingSeason) cancelNextSeason()
         val p = player ?: return
         if (!playbackReady) return
         val duration = relayEpisodePosition(relayBaseOffsetMs, p.duration)
@@ -5793,10 +5805,12 @@ class MainActivity : Activity() {
         commentsButton.nextFocusUpId = play.id
         danmakuButton.nextFocusUpId = if (next.isEnabled) next.id else episodes.id
         more.nextFocusUpId = episodes.id
-        if (nextSeasonWork != null) addButton(controls, "取消本次跨季连播") {
-            seasonSuppressed = true
-            cancelNextSeason()
-            showPanel()
+        if (nextSeasonWork != null || switchingSeason || seasonState == SeasonState.CHECKING) {
+            addButton(controls, "取消本次跨季连播") {
+                seasonSuppressed = true
+                cancelNextSeason()
+                showPanel()
+            }
         }
         play.requestFocus()
         showHud()
@@ -5827,6 +5841,7 @@ class MainActivity : Activity() {
     }
 
     private fun showEpisodePanel(anchor: View) {
+        if (switchingSeason) cancelNextSeason()
         val data = detail ?: return
         if (episodePanel != null) return
         val ticket = generation
@@ -5916,7 +5931,7 @@ class MainActivity : Activity() {
 
     private fun cancelNextSeason() {
         seasonGeneration++
-        seasonPending = false
+        seasonState = SeasonState.IDLE
         seasonBanner?.let { (it.parent as? ViewGroup)?.removeView(it) }
         seasonBanner = null
         nextSeasonWork = null
@@ -5934,14 +5949,32 @@ class MainActivity : Activity() {
             episodePanel == null && !tvTools.showing && !playError && !sleepStopped) View.VISIBLE else View.GONE
     }
 
+    private fun canContinueSeason(current: Detail) =
+        foreground && screen == "player" && !seasonSuppressed && !pausedForLifecycle &&
+            !sleepStopped && !playError && library.seasonAutoplay && library.autoNext &&
+            detail?.series?.id == current.series.id && episodeIndex == current.episodes.lastIndex
+
     private fun offerNextSeason(current: Detail) {
-        if (!library.seasonAutoplay || !library.autoNext || seasonSuppressed || seasonPending || !foreground) return
-        seasonPending = true
+        if (seasonState != SeasonState.IDLE || !canContinueSeason(current)) return
+        lookupSeason(current, ended = false)
+    }
+
+    private fun lookupSeason(current: Detail, ended: Boolean) {
+        val refresh = seasonState == SeasonState.CHECKED
+        seasonState = if (ended) SeasonState.WAITING else SeasonState.CHECKING
         val token = ++seasonGeneration
-        work({ RelatedWorks.nextSeason(current.series, repository.related(current.series.id)) }, { next ->
-            if (token != seasonGeneration || !foreground || detail?.series?.id != current.series.id) return@work
+        work({ RelatedWorks.nextSeason(current.series, repository.related(current.series.id, force = refresh)) }, { next ->
+            if (token != seasonGeneration) return@work
+            val waiting = seasonState == SeasonState.WAITING
+            seasonState = SeasonState.CHECKED
+            if (!canContinueSeason(current)) {
+                cancelNextSeason()
+                return@work
+            }
             nextSeasonWork = next
-            if (next != null) {
+            if (waiting) {
+                if (next == null) seasonState = SeasonState.UNMATCHED else finishSeason(current)
+            } else if (next != null) {
                 val banner = text("本季结束后播放《${next.series.title}》 · 取消请按 ↑ 操作菜单", 13f).apply {
                     setPadding(dp(14), dp(9), dp(14), dp(9))
                     setSingleLine(true)
@@ -5954,25 +5987,38 @@ class MainActivity : Activity() {
                 })
                 updateSeasonBanner()
             }
-        }, { if (token == seasonGeneration) nextSeasonWork = null })
+        }, {
+            if (token == seasonGeneration) {
+                seasonState = if (seasonState == SeasonState.WAITING) SeasonState.FAILED else SeasonState.CHECKED
+            }
+        })
     }
 
     private fun finishSeason(current: Detail) {
-        val next = nextSeasonWork ?: return
-        if (!foreground || seasonSuppressed || !library.seasonAutoplay || !library.autoNext ||
-            sleepStopped || pausedForLifecycle || detail?.series?.id != current.series.id) return
+        if (!canContinueSeason(current) || switchingSeason) return
+        val next = nextSeasonWork
+        if (next == null) {
+            // 快进可能跳过半程检查，或结束事件先于查询回调。复用在途查询，避免重复请求。
+            playbackText.text = "正在查找下一季…"
+            if (seasonState == SeasonState.CHECKING) seasonState = SeasonState.WAITING
+            else lookupSeason(current, ended = true)
+            return
+        }
+        seasonState = SeasonState.LOADING
         val token = seasonGeneration
         playbackText.text = "正在加载下一季…"
         work({ repository.detail(next.series) }, { result ->
-            if (token == seasonGeneration && foreground && !seasonSuppressed) {
+            if (token != seasonGeneration) return@work
+            if (canContinueSeason(current)) {
                 detailResume.cloud = null
                 detail = result
                 episodeIndex = 0
                 group = 0
                 playEpisode(0, 0, true)
-            }
+            } else cancelNextSeason()
         }, { if (token == seasonGeneration) {
             cancelNextSeason()
+            seasonState = SeasonState.FAILED
             playbackText.text = "下一季暂时无法加载，请稍后手动选择"
             showPanel()
         } })
