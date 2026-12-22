@@ -256,27 +256,8 @@ class MainActivity : Activity() {
     private val resumeCards = mutableListOf<View>()
     private var episodePanel: EpisodePanel? = null
     private val recovery = RecoveryBudget()
-    private var retryPending = false
     private var autoRecovery = false
-    private var recoveryScheduledAt = 0L
-    private var recoveryDelayMillis = 0L
-
-    /**
-     * 恢复等待期的逐秒倒计时（issue #41 后续）：慢段单次等待最长 105 秒，静态文案看起来像死机。
-     * 只按剩余毫秒刷新文本，调度权仍在 scheduleRecovery/retryRunnable；remaining 归零即停，
-     * 由 retryRunnable 接管。
-     */
-    private val recoveryCountdown =
-        object : Runnable {
-            override fun run() {
-                if (!retryPending) return
-                val remaining =
-                    recoveryScheduledAt + recoveryDelayMillis - android.os.SystemClock.uptimeMillis()
-                if (remaining <= 0) return
-                showRecoveryStatus(remaining)
-                main.postDelayed(this, 1000)
-            }
-        }
+    private val recoveryTimer = RecoveryTimer(main, ::showRecoveryStatus, ::retryPlayback)
     private var startPosition = 0L
     private var retryPosition = 0L
     private var requestedAutoplay = true
@@ -319,8 +300,7 @@ class MainActivity : Activity() {
                 changed()
             }
         }
-    private val retryRunnable = Runnable {
-        retryPending = false
+    private fun retryPlayback() {
         if (foreground && screen == "player" && playError && autoRecovery) {
             if (!networkAvailable()) scheduleRecovery()
             else if (!allowSlowRecovery && android.os.SystemClock.elapsedRealtime() >= playbackPreparationUntil) scheduleRecovery()
@@ -4184,9 +4164,7 @@ class MainActivity : Activity() {
             ?.let { relayEpisodePosition(relayBaseOffsetMs, it) } ?: startPosition
 
     private fun cancelRecovery() {
-        main.removeCallbacks(retryRunnable)
-        main.removeCallbacks(recoveryCountdown)
-        retryPending = false
+        recoveryTimer.cancel()
         autoRecovery = false
     }
 
@@ -4204,7 +4182,7 @@ class MainActivity : Activity() {
     }
 
     private fun scheduleRecovery() {
-        if (!foreground || !playError || !autoRecovery || retryPending) return
+        if (!foreground || !playError || !autoRecovery || recoveryTimer.pending) return
         if (!recovery.remaining || (!allowSlowRecovery &&
             (recovery.slow || android.os.SystemClock.elapsedRealtime() >= playbackPreparationUntil))) {
             autoRecovery = false
@@ -4226,12 +4204,7 @@ class MainActivity : Activity() {
         val plannedDelay = recovery.delayMillis ?: return
         val delay = if (allowSlowRecovery) plannedDelay else minOf(plannedDelay,
             (playbackPreparationUntil - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0))
-        recoveryScheduledAt = android.os.SystemClock.uptimeMillis()
-        recoveryDelayMillis = delay
-        showRecoveryStatus(delay)
-        retryPending = true
-        main.postDelayed(retryRunnable, delay)
-        main.postDelayed(recoveryCountdown, 1000)
+        recoveryTimer.schedule(delay)
     }
 
     /** 错误页末尾的脱敏诊断行（issue #38）：机型/系统/版本/失败阶段/恢复计数，便于截图定位。 */
