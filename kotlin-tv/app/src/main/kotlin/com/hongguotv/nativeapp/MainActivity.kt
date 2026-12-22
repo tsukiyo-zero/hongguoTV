@@ -101,10 +101,10 @@ class MainActivity : Activity() {
     // 伴机兜底（bytevc2 锁定集）：会话与尝试标记随每次 playEpisode 重置。
     private var relayAttempted = false
     // relayRequestId 标识本轮创建意图；老伴机 200 前没有真实 ID，不能提前登记为可删除会话。
-    private val relaySessionLock = Any()
-    @Volatile private var relayRequestId: String? = null
-    @Volatile private var relaySessionId: String? = null
-    @Volatile private var relaySessionHost: String? = null
+    private val relaySession = RelaySessionState()
+    private val relayRequestId get() = relaySession.requestId
+    private val relaySessionId get() = relaySession.sessionId
+    private val relaySessionHost get() = relaySession.host
     private var relaySourceStartedRequest: String? = null
     // 伴机解码失败的一次性重建恢复标记：同一集最多自动重建播放器/会话一次，避免循环重试。
     private var relayFreshRecoveryUsed = false
@@ -3870,11 +3870,7 @@ class MainActivity : Activity() {
             queuedRelayEpisode = -1
             val oldSessionId = relaySessionId
             val oldHost = relaySessionHost ?: relayStore.host
-            synchronized(relaySessionLock) {
-                relayRequestId = next.requestId
-                relaySessionId = next.sessionId
-                relaySessionHost = next.host
-            }
+            relaySession.replace(next.requestId, next.sessionId, next.host)
             if (!oldSessionId.isNullOrBlank() && oldSessionId != next.sessionId) {
                 enqueueRelayStop(oldHost, oldSessionId)
             }
@@ -3930,11 +3926,7 @@ class MainActivity : Activity() {
         ) {
             val oldSessionId = relaySessionId
             val oldHost = relaySessionHost ?: relayStore.host
-            synchronized(relaySessionLock) {
-                relayRequestId = null
-                relaySessionId = null
-                relaySessionHost = null
-            }
+            relaySession.detach()
             if (!oldSessionId.isNullOrBlank()) enqueueRelayStop(oldHost, oldSessionId)
             stopRelaySpeedWatch()
             relayBaseOffsetMs = 0L
@@ -4099,11 +4091,7 @@ class MainActivity : Activity() {
             data.episodes.size,
             true,
         )
-        synchronized(relaySessionLock) {
-            relayRequestId = next.requestId
-            relaySessionId = next.sessionId
-            relaySessionHost = next.host
-        }
+        relaySession.replace(next.requestId, next.sessionId, next.host)
         advance.oldSessionId?.let { enqueueRelayStop(advance.oldHost, it) }
         relayCurrentHlsUrl = next.hlsUrl
         relayCurrentQualityLabel = next.qualityLabel
@@ -4343,21 +4331,11 @@ class MainActivity : Activity() {
 
     /** 当前创建意图是否仍有效；sessionId 非空时还要求它属于同一轮伴机会话。 */
     private fun isRelayRequestCurrent(requestId: String, sessionId: String? = null): Boolean =
-        synchronized(relaySessionLock) {
-            relayRequestId == requestId &&
-                (sessionId == null || relaySessionId == sessionId)
-        }
+        relaySession.current(requestId, sessionId)
 
     /** 新伴机在 POST 前绑定预生成 ID；若切集已使请求失效，则不再发出创建请求。 */
     private fun bindNewRelayRequest(requestId: String, host: String): Boolean =
-        synchronized(relaySessionLock) {
-            if (relayRequestId != requestId) false
-            else {
-                relaySessionId = requestId
-                relaySessionHost = host
-                true
-            }
-        }
+        relaySession.bind(requestId, requestId, host)
 
     /**
      * 2xx 创建成功后以服务端实际 ID 为准。老伴机可能返回不同 ID；若页面已离开，
@@ -4369,15 +4347,7 @@ class MainActivity : Activity() {
         host: String,
     ): Boolean {
         val current =
-            synchronized(relaySessionLock) {
-                if (relayRequestId == requestId) {
-                    relaySessionId = actualSessionId
-                    relaySessionHost = host
-                    true
-                } else {
-                    false
-                }
-            }
+            relaySession.bind(requestId, actualSessionId, host)
         if (!current) enqueueRelayStop(host, actualSessionId)
         return current
     }
@@ -4630,12 +4600,7 @@ class MainActivity : Activity() {
                 if (!isRelayRequestCurrent(requestId, reuse.sessionId))
                     throw java.io.InterruptedIOException("伴机会话请求已取消")
                 // 旧会话已 FAILED/STOPPED/404/410：不删除、不再复用，继续用本轮新 ID 创建。
-                synchronized(relaySessionLock) {
-                    if (relayRequestId == requestId) {
-                        relaySessionId = null
-                        relaySessionHost = null
-                    }
-                }
+                relaySession.bind(requestId, null, null)
             }
         }
 
@@ -5117,13 +5082,7 @@ class MainActivity : Activity() {
         }
         relayReuseForFailure = null
         if (reuse != null) adoptRelayReuse(reuse) else relayStopAsync()
-        synchronized(relaySessionLock) {
-            relayRequestId = requestId
-            if (reuse == null) {
-                relaySessionId = null
-                relaySessionHost = null
-            }
-        }
+        relaySession.begin(requestId, reuse != null)
         work(
             { relayOpen(requestedId, requestId, reuse, ticket, position) },
             { result ->
@@ -5166,12 +5125,7 @@ class MainActivity : Activity() {
 
     /** 主线程登记复用 ID；后台轮询和播放器回调据此校验同一轮意图。 */
     private fun adoptRelayReuse(reuse: ReusableRelayWait) {
-        synchronized(relaySessionLock) {
-            // 使上一轮创建/轮询立即失效；真正发起兜底时再设置本轮 requestId。
-            relayRequestId = null
-            relaySessionId = reuse.sessionId
-            relaySessionHost = relayStore.host
-        }
+        relaySession.replace(null, reuse.sessionId, relayStore.host)
     }
 
     /** 直接播放成功后放弃复用资格；当前 ID 必须删除，不能把后台转码任务留到空闲回收。 */
@@ -5196,15 +5150,8 @@ class MainActivity : Activity() {
 
     /** 把下一集预创建会话接管为当前播放会话；返回需要在切换后停止的旧会话。 */
     private fun adoptPreparedRelay(prepared: NextRelaySession): Pair<String, String>? =
-        synchronized(relaySessionLock) {
-            val old =
-                relaySessionId?.takeIf(String::isNotBlank)?.let { id ->
-                    (relaySessionHost ?: relayStore.host) to id
-                }
-            relayRequestId = prepared.requestId
-            relaySessionId = prepared.sessionId
-            relaySessionHost = prepared.host
-            old
+        relaySession.replace(prepared.requestId, prepared.sessionId, prepared.host).let { (id, host) ->
+            id?.takeIf(String::isNotBlank)?.let { (host ?: relayStore.host) to it }
         }
 
     /** 将指定 endpoint+id 放入可靠删除队列；失败记录由队列保留并可在下次播放时重试。 */
@@ -5215,23 +5162,13 @@ class MainActivity : Activity() {
 
     /** 仅摘除本端请求和会话引用，不发送 DELETE；用于服务端明确拒绝或已失效的 ID。 */
     private fun clearRelayRequest() {
-        synchronized(relaySessionLock) {
-            relayRequestId = null
-            relaySessionId = null
-            relaySessionHost = null
-        }
+        relaySession.detach()
     }
 
     /** 结束当前伴机会话：先在锁内摘除意图和 ID，再异步删除，避免误删下一轮新会话。 */
     private fun relayStopAsync() {
         val (sessionId, host) =
-            synchronized(relaySessionLock) {
-                val current = relaySessionId to relaySessionHost
-                relayRequestId = null
-                relaySessionId = null
-                relaySessionHost = null
-                current
-            }
+            relaySession.detach()
         // 老伴机 200 前没有实际会话 ID，不能把本地随机 requestId 当成服务端 ID 发 DELETE。
         val id = sessionId ?: return
         val stopHost = host ?: relayStore.host

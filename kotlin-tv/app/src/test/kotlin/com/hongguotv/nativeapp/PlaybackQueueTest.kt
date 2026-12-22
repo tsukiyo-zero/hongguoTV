@@ -242,8 +242,7 @@ class PlaybackQueueTest {
     @Test
     fun relayPlaybackCanQueueDirectNextSource() =
         fixture { activity, fake, library, _ ->
-            set(activity, "relaySessionId", "sid-relay")
-            set(activity, "relayRequestId", "sid-relay")
+            (get(activity, "relaySession") as RelaySessionState).replace("sid-relay", "sid-relay", null)
             invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
             assertEquals(listOf("101", "102"), fake.items.map { it.mediaId })
             assertNotNull(get(activity, "queuedNext"))
