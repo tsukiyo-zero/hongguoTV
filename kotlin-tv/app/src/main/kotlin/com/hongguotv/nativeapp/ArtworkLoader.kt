@@ -243,7 +243,11 @@ class ArtworkLoader(context: Context) {
      * Release every old-page listener and bitmap binding, including queued and in-flight requests.
      */
     fun cancelPage(clearMemory: Boolean = false) {
-        owner++
+        synchronized(signal) {
+            owner++
+            // 此 Handler 只派发封面结果，换页立即释放排队中的位图引用。
+            main.removeCallbacksAndMessages(null)
+        }
         val old = bindings.values.toList()
         old.forEach { binding ->
             binding.view.get()?.setImageDrawable(null)
@@ -314,7 +318,8 @@ class ArtworkLoader(context: Context) {
                     if (!job.cancelled && !closed && bitmap != null) cache.put(job.key, bitmap)
                     job.listeners.toList().also { job.listeners.clear() }
                 }
-            if (!job.cancelled && !closed)
+            synchronized(signal) {
+                if (job.cancelled || closed || job.owner != owner) return@synchronized
                 main.post {
                     if (job.owner == owner && !closed) {
                         listeners.forEach { binding ->
@@ -331,6 +336,7 @@ class ArtworkLoader(context: Context) {
                         refillVisible()
                     }
                 }
+            }
         }
     }
 
