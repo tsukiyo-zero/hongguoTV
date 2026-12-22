@@ -285,10 +285,7 @@ class PlaybackQueueTest {
                 }
             try {
                 assertTrue(started.await(5, TimeUnit.SECONDS))
-                set(activity, "prefetchedFor", key)
-                set(activity, "prefetchJob", job)
-                set(activity, "prefetchScope", scope)
-                set(activity, "prefetchHttp", http)
+                (get(activity, "prefetch") as EpisodePrefetch).start(key, scope, http) { job }
                 set(activity, "playerView", PlayerView(activity))
                 set(activity, "hud", LinearLayout(activity))
                 set(activity, "playbackText", TextView(activity))
@@ -380,10 +377,7 @@ class PlaybackQueueTest {
                 }
             try {
                 assertTrue(started.await(5, TimeUnit.SECONDS))
-                set(activity, "prefetchedFor", key)
-                set(activity, "prefetchJob", job)
-                set(activity, "prefetchScope", RequestScope())
-                set(activity, "prefetchHttp", http)
+                (get(activity, "prefetch") as EpisodePrefetch).start(key, RequestScope(), http) { job }
                 set(activity, "playerView", PlayerView(activity))
                 set(activity, "hud", LinearLayout(activity))
                 set(activity, "playbackText", TextView(activity))
@@ -392,7 +386,7 @@ class PlaybackQueueTest {
                 assertFalse(job.isCancelled)
                 invoke(activity, "invalidatePage")
                 assertTrue(job.isCancelled)
-                assertNull(get(activity, "promotedPreparation"))
+                assertNull((get(activity, "prefetch") as EpisodePrefetch).promotedPreparation)
                 finish.countDown()
                 worker.submit {}.get(5, TimeUnit.SECONDS)
                 (get(activity, "networkCleanup") as ExecutorService)

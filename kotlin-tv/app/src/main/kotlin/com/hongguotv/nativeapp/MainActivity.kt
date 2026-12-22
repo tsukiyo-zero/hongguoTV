@@ -61,7 +61,6 @@ class MainActivity : Activity() {
     private val rankWorker = Executors.newFixedThreadPool(3)
     private val networkCleanup = Executors.newSingleThreadExecutor()
     private val prefetchWorker = Executors.newSingleThreadExecutor()
-    private var prefetchHttp: okhttp3.OkHttpClient? = null
     // 下一集伴机预创建槽：与当前播放会话隔离，避免自动连播等待新会话创建。
     private val nextRelaySlot =
         NextRelaySlot({ android.os.SystemClock.elapsedRealtime() })
@@ -149,17 +148,7 @@ class MainActivity : Activity() {
     }
     private val preparedNext =
         PreparedSlot<RemoteVideo>({ android.os.SystemClock.elapsedRealtime() })
-    private var prefetchJob: java.util.concurrent.Future<*>? = null
-    private var prefetchScope: RequestScope? = null
-
-    private data class PendingEpisodePreparation(
-        val key: String,
-        val job: java.util.concurrent.Future<*>,
-        val scope: RequestScope,
-        val http: okhttp3.OkHttpClient,
-    )
-
-    private var promotedPreparation: PendingEpisodePreparation? = null
+    private val prefetch = EpisodePrefetch(preparedNext, ::closeTransport)
     private var lastPlaybackFailure = ""
     private var lastPlaybackDetail: String? = null
     private var autoRecoveredPlay = false
@@ -167,7 +156,6 @@ class MainActivity : Activity() {
     private var queuedHttp: okhttp3.OkHttpClient? = null
     private var queuedEpisode = -1
     private var episodeDuration = 0L
-    private var prefetchedFor = ""
     private var readySince = 0L
     private lateinit var artwork: ArtworkLoader
 
@@ -690,7 +678,7 @@ class MainActivity : Activity() {
         workScope = null
         workJob?.cancel(true)
         workJob = null
-        cancelPromotedPreparation()
+        prefetch.cancelPromotedPreparation()
         (io as? java.util.concurrent.ThreadPoolExecutor)?.purge()
     }
 
@@ -3070,15 +3058,15 @@ class MainActivity : Activity() {
         val prepareKey = "$selectedEpisodeId:$maxQuality"
         // 切到正在准备的下一集时接管原任务，不能先 take/clear 再取消，否则会重新请求同一集。
         val pending =
-            if (position == 0L && !recovering) claimPendingPreparation(prepareKey) else null
+            if (position == 0L && !recovering) prefetch.claimPendingPreparation(prepareKey) else null
         val prefetched =
             if (position == 0L && !recovering && pending == null) preparedNext.take(prepareKey)
             else null
         val claimedHttp =
-            if (prefetched != null) prefetchHttp.also { prefetchHttp = null } else null
+            if (prefetched != null) prefetch.takeTransport() else null
         android.util.Log.i(
             "HongguoTV",
-            "Episode transition target=${selectedIndex+1} cached=${prefetched!=null} warmupAttempts=$prefetchAttempts warmupRunning=${prefetchJob?.isDone==false}",
+            "Episode transition target=${selectedIndex+1} cached=${prefetched!=null} warmupAttempts=$prefetchAttempts warmupRunning=${prefetch.running}",
         )
         saveProgress()
         library.flush()
@@ -3306,7 +3294,7 @@ class MainActivity : Activity() {
                     val prepared =
                         prefetched
                             ?: pending?.let {
-                                awaitPreparedEpisode(it, remaining).also { ready -> usedPending = ready != null }
+                                prefetch.awaitPreparedEpisode(it, remaining).also { ready -> usedPending = ready != null }
                             }
                     prepared?.let { OpenedStream(it, null, emptyList(), it.trackInfo()) }
                         ?: openStream(
@@ -3325,7 +3313,7 @@ class MainActivity : Activity() {
             { opened ->
                 // 本轮若带着超时复用资格但直接播放成功，就不再需要该伴机会话，立即清理。
                 discardUnusedRelayReuse()
-                if (promotedPreparation === pending) promotedPreparation = null
+                if (prefetch.promotedPreparation === pending) prefetch.promotedPreparation = null
                 if (pending != null) {
                     if (usedPending) playbackHttp = pending.http else closeTransport(pending.http)
                 }
@@ -3358,12 +3346,12 @@ class MainActivity : Activity() {
                     foreground && requestedAutoplay && !pausedForLifecycle && episodePanel == null
             },
             { problem ->
-                cancelPromotedPreparation()
+                prefetch.cancelPromotedPreparation()
                 playerFailure(problem)
             },
         )
         // work() 会先取消上一项工作，因此在它建立新任务之后绑定本次接管资源。
-        promotedPreparation = pending
+        prefetch.promotedPreparation = pending
     }
 
     /** 构造直连播放监听器；初始直连起播与伴机→直连队列切换共用。 */
@@ -3505,47 +3493,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun claimPendingPreparation(key: String): PendingEpisodePreparation? {
-        if (prefetchedFor != key || preparedNext.isFresh(key)) return null
-        val job = prefetchJob?.takeIf { !it.isDone } ?: return null
-        val scope = prefetchScope ?: return null
-        val http = prefetchHttp ?: return null
-        prefetchJob = null
-        prefetchScope = null
-        prefetchHttp = null
-        prefetchedFor = ""
-        return PendingEpisodePreparation(key, job, scope, http)
-    }
-
-    private fun awaitPreparedEpisode(pending: PendingEpisodePreparation, remainingMillis: Long): RemoteVideo? {
-        try {
-            pending.job.get(remainingMillis.coerceAtLeast(1), java.util.concurrent.TimeUnit.MILLISECONDS)
-        } catch (_: java.util.concurrent.TimeoutException) {
-            pending.scope.cancel()
-            pending.job.cancel(true)
-            closeTransport(pending.http)
-            throw java.net.SocketTimeoutException("预加载等待超时")
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            throw java.io.InterruptedIOException("播放准备已取消")
-        } catch (_: java.util.concurrent.ExecutionException) {
-            // 预加载失败只影响本次投机任务；正式播放仍可正常重新获取一次。
-        } catch (_: java.util.concurrent.CancellationException) {
-            throw java.io.InterruptedIOException("播放准备已取消")
-        }
-        if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("播放准备已取消")
-        return preparedNext.take(pending.key)
-    }
-
-    private fun cancelPromotedPreparation() {
-        val pending = promotedPreparation ?: return
-        promotedPreparation = null
-        pending.scope.cancel()
-        pending.job.cancel(true)
-        preparedNext.clear()
-        closeTransport(pending.http)
-    }
-
     private fun closeTransport(http: okhttp3.OkHttpClient?) {
         if (http == null) return
         // Closing an idle TLS connection can write close_notify; keep it off the UI thread.
@@ -3564,14 +3511,7 @@ class MainActivity : Activity() {
         clearQueuedEpisode()
         clearQueuedRelay()
         stopNextRelayEntry(nextRelaySlot.clear())
-        prefetchScope?.cancel()
-        prefetchScope = null
-        if (!keepPrepared) preparedNext.clear()
-        prefetchJob?.cancel(true)
-        prefetchJob = null
-        closeTransport(prefetchHttp)
-        prefetchHttp = null
-        prefetchedFor = ""
+        prefetch.cancel(keepPrepared)
     }
 
     private fun maybePrefetch() {
@@ -3599,7 +3539,7 @@ class MainActivity : Activity() {
             preparedNext.isFresh(key) ||
                 nextRelaySlot.peekFresh(id, quality) != null ||
                 queuedRelay != null ||
-                prefetchJob?.isDone == false
+                prefetch.running
         )
             return
         val now = android.os.SystemClock.elapsedRealtime()
@@ -3649,7 +3589,6 @@ class MainActivity : Activity() {
             return
         val metadataAhead = data.episodes.drop(episodeIndex + 2).take(2)
         cancelPrefetch()
-        prefetchedFor = key
         if (relayNeeded) {
             relayPrefetchAttempts++
             relayPrefetchAttemptAt = now
@@ -3669,10 +3608,8 @@ class MainActivity : Activity() {
         stopNextRelayEntry(relayTicket.second)
         val relayRequestId = newRelaySessionId()
         val http = newPrefetchTransport()
-        prefetchHttp = http
         val scope = RequestScope()
-        prefetchScope = scope
-        prefetchJob =
+        prefetch.start(key, scope, http) {
             prefetchWorker.submit {
                 var remote: RemoteVideo? = null
                 var directHandled = false
@@ -3752,6 +3689,7 @@ class MainActivity : Activity() {
                     )
                 }
             }
+        }
     }
 
     private fun newPrefetchTransport(): okhttp3.OkHttpClient =
@@ -3792,8 +3730,7 @@ class MainActivity : Activity() {
             return
         val remote = preparedNext.take(key) ?: return
         queuedNext = remote
-        queuedHttp = prefetchHttp
-        prefetchHttp = null
+        queuedHttp = prefetch.takeTransport()
         queuedEpisode = next
         p.addMediaSource(episodeSource(remote, data.episodes[next]))
         android.util.Log.i("HongguoTV", "Next episode added to playback queue target=${next+1}")
