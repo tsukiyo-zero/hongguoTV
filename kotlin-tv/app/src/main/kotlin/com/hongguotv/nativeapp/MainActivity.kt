@@ -178,8 +178,7 @@ class MainActivity : Activity() {
     private var restoreStoppedPage = false
     private var pendingDetail: Series? = null
     // 仅在当前详情中保留云端续播信息，并按账号会话隔离，不预先导入本机历史。
-    private var detailCloudProgress: CloudProgress? = null
-    private var detailCloudScope = -1
+    private val detailResume = DetailResume()
     private var seasonGeneration = 0
     private var seasonBanner: TextView? = null
     private var nextSeasonWork: RelatedWork? = null
@@ -192,7 +191,6 @@ class MainActivity : Activity() {
     private var playerListener: Player.Listener? = null
     private lateinit var playbackTitle: TextView
     private var directPlayback = false
-    private var pendingResumeLatest = false
     private var collection: String? = null
     private var collectionReturn: CatalogState? = null
     private var collectionFocus = ""
@@ -2695,11 +2693,10 @@ class MainActivity : Activity() {
         if (!fromRelated) detailTrail.clear()
         relatedSection = null
         val accountScope = cloudAccount.historyScope
-        detailCloudScope = accountScope
-        detailCloudProgress =
-            cloudProgress ?: if (!resume || resumeLatest) cloudAccount.progress(series.id) else null
+        detailResume.begin(accountScope, cloudProgress, resume, resumeLatest) {
+            cloudAccount.progress(series.id)
+        }
         pendingDetail = series
-        pendingResumeLatest = resumeLatest
         detailAutoplay = autoplay
         invalidatePage()
         releaseCatalogViews()
@@ -2726,14 +2723,7 @@ class MainActivity : Activity() {
                     showCatalog()
                     return@work
                 }
-                val progress = detailProgress(result, preferCloud = cloudProgress != null)
-                val target =
-                    ResumePlayback.target(
-                        result.episodes,
-                        progress?.episodeId,
-                        progress?.position ?: 0,
-                        progress?.completed == true,
-                    )
+                val target = resolveResume(result, preferCloud = cloudProgress != null).target
                 episodeIndex = target.index
                 group = episodeIndex / 20
                 if (resume) playEpisode(target.index, target.position, autoplay = detailAutoplay)
@@ -2749,15 +2739,9 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun detailProgress(data: Detail, preferCloud: Boolean = false): WatchProgress? =
-        ResumePlayback.progress(
-            data,
-            library.progress(data.series.id),
-            detailCloudProgress?.takeIf {
-                cloudAccount.signedIn && detailCloudScope == cloudAccount.historyScope
-            },
-            preferCloud,
-        )
+    private fun resolveResume(data: Detail, preferCloud: Boolean = false) =
+        detailResume.resolve(data, library.progress(data.series.id), cloudAccount.signedIn,
+            cloudAccount.historyScope, preferCloud)
 
     private fun showDetail(focusEpisode: Boolean) {
         invalidatePage()
@@ -2801,17 +2785,11 @@ class MainActivity : Activity() {
         val actions = row()
         actions.setPadding(0, dp(12), 0, 0)
         info.addView(actions)
-        val progress = detailProgress(data)
-        val resumeIndex =
-            progress?.let { data.episodes.indexOf(it.episodeId).takeIf { n -> n >= 0 } } ?: 0
+        val decision = resolveResume(data)
+        val progress = decision.progress
+        val resumeIndex = decision.lastIndex
         val watched = library.watched(data.series.id)
-        val continueTarget =
-            ResumePlayback.target(
-                data.episodes,
-                progress?.episodeId,
-                progress?.position ?: 0,
-                progress?.completed == true,
-            )
+        val continueTarget = decision.target
         val play =
             addButton(
                 actions,
@@ -2819,14 +2797,7 @@ class MainActivity : Activity() {
                 else if (progress != null) "继续第 ${continueTarget.index+1} 集" else "开始观看",
             ) {
                 // 点击时重新读取进度，避免账号切换后仍使用界面创建时捕获的旧账号记录。
-                val current = detailProgress(data)
-                val target =
-                    ResumePlayback.target(
-                        data.episodes,
-                        current?.episodeId,
-                        current?.position ?: 0,
-                        current?.completed == true,
-                    )
+                val target = resolveResume(data).target
                 playEpisode(if (watched) 0 else target.index, if (watched) 0 else target.position)
             }
         lateinit var detailComments: TextView
@@ -2924,15 +2895,7 @@ class MainActivity : Activity() {
                                 else ""),
                             index == episodeIndex,
                         ) {
-                            val current = detailProgress(data)
-                            playEpisode(
-                                index,
-                                if (
-                                    current?.episodeId == data.episodes[index] && !current.completed
-                                )
-                                    current.position
-                                else 0,
-                            )
+                            playEpisode(index, resolveResume(data).positionFor(index))
                         }
                     item.textSize = 12f
                     item.setPadding(dp(2), dp(3), dp(2), dp(3))
@@ -3025,8 +2988,8 @@ class MainActivity : Activity() {
                                 data,
                                 episodeIndex,
                                 group,
-                                detailCloudProgress,
-                                detailCloudScope,
+                                detailResume.cloud,
+                                detailResume.scope,
                             )
                         )
                         openDetail(related.series, fromRelated = true)
@@ -6321,7 +6284,7 @@ class MainActivity : Activity() {
         playbackText.text = "正在加载下一季…"
         work({ repository.detail(next.series) }, { result ->
             if (token == seasonGeneration && foreground && !seasonSuppressed) {
-                detailCloudProgress = null
+                detailResume.cloud = null
                 detail = result
                 episodeIndex = 0
                 group = 0
@@ -6432,8 +6395,8 @@ class MainActivity : Activity() {
                 if (previous == null) showCatalog()
                 else {
                     detail = previous.detail
-                    detailCloudProgress = previous.cloudProgress
-                    detailCloudScope = previous.cloudScope
+                    detailResume.cloud = previous.cloudProgress
+                    detailResume.scope = previous.cloudScope
                     episodeIndex = previous.episode
                     group = previous.group
                     showDetail(false)
@@ -6555,12 +6518,12 @@ class MainActivity : Activity() {
                         else
                             pendingDetail?.let {
                                 // 后台期间详情请求可能被取消；重试时保留显式云端续播来源。
-                                val cloud = detailCloudProgress
+                                val cloud = detailResume.cloud
                                 if (
                                     directPlayback &&
                                         cloud != null &&
                                         (!cloudAccount.signedIn ||
-                                            detailCloudScope != cloudAccount.historyScope)
+                                            detailResume.scope != cloudAccount.historyScope)
                                 ) {
                                     showCatalog()
                                 } else {
@@ -6568,8 +6531,8 @@ class MainActivity : Activity() {
                                         it,
                                         directPlayback,
                                         autoplay = false,
-                                        cloudProgress = cloud.takeIf { directPlayback && !pendingResumeLatest },
-                                        resumeLatest = pendingResumeLatest,
+                                        cloudProgress = cloud.takeIf { directPlayback && !detailResume.latest },
+                                        resumeLatest = detailResume.latest,
                                     )
                                 }
                             } ?: showCatalog()
