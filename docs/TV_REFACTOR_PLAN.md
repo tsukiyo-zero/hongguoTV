@@ -18,3 +18,14 @@
 
 按顺序拆出了 CatalogNavigation（顶栏与焦点）、DetailResume（续播决策）、EpisodePrefetch（预取任务交接）、RecoveryTimer（重试与倒计时）、RelaySessionState（伴机会话归属）和 PlaybackKeys（遥控器分发）。
 MainActivity 仍负责页面渲染、播放器生命周期、恢复策略与伴机网络调度。后续结合电视回归和性能数据决定是否进一步拆分。
+
+### 第五阶段职责调整
+
+- PlaybackLifecycle 负责创建播放器和更换监听器。Activity 仍负责前后台事件、视图解绑与释放顺序。
+- RecoveryPolicy 统一准备期限和重试间隔。断网等待不消耗尝试次数。
+- PrefetchSchedule 按集记录直连和伴机尝试，旧任务回退时仅修改旧对象。网络调用仍由播放流程协调。
+- CatalogProgress 负责进度标签和首页续播候选，保留本机与账户数据来源。
+- PageWork 负责当前页面请求及后台结果交付，恢复时再次检查页面和请求归属。PositionCache 按插入顺序为两类列表分别保留 20 个位置。
+- 三条队列切集路径共用界面和恢复状态重置。旧资源释放、伴机会话移交、定时停止保留原有调用顺序。
+
+验收重点包括快速切栏、后台返回、断网恢复、直连与伴机相互切换、播完本集停止。模拟器及电视手动验收另行记录。

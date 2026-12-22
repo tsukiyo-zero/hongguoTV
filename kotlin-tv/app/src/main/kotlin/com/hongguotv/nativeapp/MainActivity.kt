@@ -48,7 +48,6 @@ class MainActivity : Activity() {
     }
     /** 当前实际初始化的视频解码器名；null 表示尚未起播或未上报。 */
     private var activeDecoder: String? = null
-    private val bg = TvStyle.background
     private val surface = TvStyle.surface
     private val accent = TvStyle.accent
     private val white = TvStyle.text
@@ -3662,6 +3661,25 @@ class MainActivity : Activity() {
         if (queued != null) stopNextRelayEntry(queued)
     }
 
+    /** 保留各播放来源的资源交接顺序，只统一下一集的界面和恢复状态。 */
+    private fun resetQueuedPlayback(title: String, completed: Boolean) {
+        relayCurrentCompleted = false
+        readySince = android.os.SystemClock.elapsedRealtime()
+        prefetchSchedule = PrefetchSchedule()
+        relayFreshRecoveryUsed = false
+        cancelRecovery()
+        recovery.reset()
+        playbackTitle.text = "${title}  ·  第 ${episodeIndex+1} 集"
+        controls.removeAllViews()
+        controls.visibility = View.GONE
+        panel = false
+        main.removeCallbacks(showAutoNextHint)
+        autoNextPreparingHint = false
+        hideAutoplayOverlay = completed
+        if (completed) hidePlaybackOverlay()
+        transportPlay = null
+    }
+
     /** 队列切换公共收尾：保存旧集进度、更新集数标题、移除旧媒体项并重置预加载与恢复状态。 */
     private fun finishQueuedTransition(
         p: ExoPlayer,
@@ -3704,21 +3722,7 @@ class MainActivity : Activity() {
         pendingSeek = null
         startPosition = 0
         playbackReady = p.playbackState == Player.STATE_READY
-        readySince = android.os.SystemClock.elapsedRealtime()
-        prefetchSchedule = PrefetchSchedule()
-        relayFreshRecoveryUsed = false
-        relayCurrentCompleted = false
-        cancelRecovery()
-        recovery.reset()
-        playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
-        controls.removeAllViews()
-        controls.visibility = View.GONE
-        panel = false
-        main.removeCallbacks(showAutoNextHint)
-        autoNextPreparingHint = false
-        hideAutoplayOverlay = completed
-        if (completed) hidePlaybackOverlay()
-        transportPlay = null
+        resetQueuedPlayback(data.series.title, completed)
         configureMedia()
         saveProgress()
         syncMediaSession()
@@ -3904,22 +3908,7 @@ class MainActivity : Activity() {
         startPosition = 0
         playbackReady = p.playbackState == Player.STATE_READY
         episodeDuration = p.duration.coerceAtLeast(0)
-        readySince = android.os.SystemClock.elapsedRealtime()
-        prefetchSchedule = PrefetchSchedule()
-        relayCurrentCompleted = false
-        relayFreshRecoveryUsed = false
-        cancelRecovery()
-        recovery.reset()
-        playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
-        controls.removeAllViews()
-        controls.visibility = View.GONE
-        panel = false
-        // 自动队列续播保持画面干净，手动切集仍沿用原有提示。
-        main.removeCallbacks(showAutoNextHint)
-        autoNextPreparingHint = false
-        hideAutoplayOverlay = completed
-        if (completed) hidePlaybackOverlay()
-        transportPlay = null
+        resetQueuedPlayback(data.series.title, completed)
         saveProgress()
         syncMediaSession()
         android.util.Log.i("HongguoTV", "Playback queue transition episode=${episodeIndex+1}")
@@ -3990,20 +3979,7 @@ class MainActivity : Activity() {
         startPosition = 0
         playbackReady = p.playbackState == Player.STATE_READY
         episodeDuration = relayEpisodePosition(relayBaseOffsetMs, p.duration.coerceAtLeast(0))
-        readySince = android.os.SystemClock.elapsedRealtime()
-        prefetchSchedule = PrefetchSchedule()
-        relayFreshRecoveryUsed = false
-        cancelRecovery()
-        recovery.reset()
-        playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
-        controls.removeAllViews()
-        controls.visibility = View.GONE
-        panel = false
-        main.removeCallbacks(showAutoNextHint)
-        autoNextPreparingHint = false
-        hideAutoplayOverlay = completed
-        if (completed) hidePlaybackOverlay()
-        transportPlay = null
+        resetQueuedPlayback(data.series.title, completed)
         startRelaySpeedWatch(generation)
         saveProgress()
         syncMediaSession()
@@ -6014,17 +5990,10 @@ class MainActivity : Activity() {
         social.reset()
         cancelRecovery()
         cancelPrefetchState(keepPrepared)
-        if (preservedRelayReuse != null) {
-            // playEpisode 重建播放器但仍要复用等待会话；不能在这里重复停止刚保留的 ID。
-            reusableRelayWait = null
-            relayReuseForFailure = preservedRelayReuse
-        } else {
-            // 退出、切后台、主动释放或改解码方式后，不允许下一次播放继承旧复用资格。
-            reusableRelayWait = null
-            relayReuseForFailure = null
-            // 切集已接管预创建会话时保留该会话，由后续起播流程负责；其余场景照常结束旧会话。
-            if (!preserveAdoptedRelay) relayStopAsync()
-        }
+        // 重建时保留等待中的会话，已接管的新会话也不能在释放旧播放器时停止。
+        reusableRelayWait = null
+        relayReuseForFailure = preservedRelayReuse
+        if (preservedRelayReuse == null && !preserveAdoptedRelay) relayStopAsync()
         mediaSession.deactivate()
         tvTools.close()
         val wasForeground = foreground

@@ -36,15 +36,13 @@ class TvUsabilityTest {
     fun nextSeasonBannerDoesNotOpenDialogAndIsRemovedOnCancelAndBackground() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
-        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
         try {
             val library = get(activity, "library") as Library
             (get(library, "loader") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
             val account = get(activity, "cloudAccount") as AccountController
             (get(account, "worker") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
             ShadowLooper.idleMainLooper()
-            (get(activity, "io") as ExecutorService).shutdownNow()
-            set(activity, "io", worker)
+            val pageWork = get(activity, "pageWork") as PageWork
             library.seasonAutoplay = true
             library.autoNext = true
             set(activity, "repository", ContentRepository(OkHttpClient.Builder().addInterceptor { chain ->
@@ -59,7 +57,7 @@ class TvUsabilityTest {
             set(activity, "pausedForLifecycle", false)
             val offer = MainActivity::class.java.getDeclaredMethod("offerNextSeason", Detail::class.java).apply { isAccessible = true }
             offer.invoke(activity, current)
-            worker.submit {}.get(5, TimeUnit.SECONDS)
+            checkNotNull(pageWork.workJob).get(5, TimeUnit.SECONDS)
             ShadowLooper.idleMainLooper()
             val banner = get(activity, "seasonBanner") as TextView
             assertTrue(banner.text.contains("本季结束后播放《长剧第二季》"))
@@ -69,14 +67,13 @@ class TvUsabilityTest {
             assertNull(banner.parent)
             assertFalse(get(activity, "seasonPending") as Boolean)
             offer.invoke(activity, current)
-            worker.submit {}.get(5, TimeUnit.SECONDS)
+            checkNotNull(pageWork.workJob).get(5, TimeUnit.SECONDS)
             ShadowLooper.idleMainLooper()
             val second = get(activity, "seasonBanner") as TextView
             MainActivity::class.java.getDeclaredMethod("onPause").apply { isAccessible = true }.invoke(activity)
             assertNull(second.parent)
             assertEquals("111", (get(activity, "detail") as Detail).series.id)
         } finally {
-            worker.shutdownNow()
             controller.destroy()
         }
     }
