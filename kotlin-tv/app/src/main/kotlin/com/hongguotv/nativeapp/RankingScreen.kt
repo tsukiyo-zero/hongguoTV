@@ -4,7 +4,6 @@ package com.hongguotv.nativeapp
 // 排行榜界面组件：展示榜单，转发作品点击和加载请求。
 
 import android.app.Activity
-import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
 import android.widget.*
@@ -23,7 +22,6 @@ internal class RankingScreen(
 ) : LinearLayout(activity) {
     var progressLabel: (Series) -> String = { "" }
     private val controls = mutableListOf<TextView>()
-    private val heading = label("热播排行榜", 25f)
     private val subtitle = label("", 12f, TvStyle.muted)
     private val body = LinearLayout(activity).apply { orientation = VERTICAL }
     private var filterButton: TextView
@@ -63,12 +61,7 @@ internal class RankingScreen(
 
     init {
         orientation = VERTICAL
-        val title = row().apply { setPadding(0, dp(8), 0, dp(8)) }
-        heading.typeface = Typeface.DEFAULT_BOLD
-        title.addView(heading, params(0).apply { weight = 1f })
-        title.addView(label("方向键选剧  ·  确定看详情  ·  长按更多", 12f, TvStyle.muted))
-        addView(title)
-        val bar = row()
+        val bar = row().apply { setPadding(0, dp(6), 0, dp(8)) }
         RankBoard.entries.forEach { board ->
             val control =
                 button(board.label) {
@@ -93,7 +86,10 @@ internal class RankingScreen(
             )
             controls += control
         }
-        bar.addView(View(activity), params(0, 1).apply { weight = 1f })
+        subtitle.maxLines = 1
+        subtitle.ellipsize = android.text.TextUtils.TruncateAt.END
+        subtitle.gravity = Gravity.CENTER
+        bar.addView(subtitle, params(0, -2).apply { weight = 1f })
         filterButton = button("筛选题材") { chooseTopic() }.apply { nextFocusUpId = nav[2].id }
         refreshButton = button("刷新") { maybeRefresh(state.board, force = true) }
             .apply { nextFocusUpId = nav[2].id }
@@ -107,9 +103,6 @@ internal class RankingScreen(
         }
         nav.forEach { it.nextFocusDownId = controls[state.board.ordinal].id }
         addView(bar)
-        subtitle.setPadding(0, dp(9), 0, dp(9))
-        subtitle.maxLines = 2
-        addView(subtitle)
         addView(body, params(-1, 0).apply { weight = 1f })
         markControls()
         render()
@@ -123,7 +116,6 @@ internal class RankingScreen(
             controls[i].background = TvStyle.card(activity, controls[i].hasFocus(), state.board == b)
         }
         refreshButton.text = if (state.isRefreshing(state.board)) "读取中…" else "刷新"
-        heading.text = "${state.board.label}热播榜"
     }
 
     fun start(force: Boolean, focusNav: Boolean) {
@@ -143,10 +135,7 @@ internal class RankingScreen(
         markControls()
         if (target == state.board) {
             refreshButton.text = "读取中…"
-            // 旧榜单继续展示（若有），render 会为静默续期补上状态提示。
             render()
-            if (state.snapshots[target] == null)
-                subtitle.text = "正在读取完整榜单，题材筛选将覆盖全部已返回作品…"
         }
         load(target) { snapshot, error ->
             state.endRefresh(target, snapshot)
@@ -205,13 +194,7 @@ internal class RankingScreen(
         filterButton.text = if (state.topic.isBlank()) "筛选题材" else "题材：${state.topic}"
         filterButton.isEnabled = snapshot != null
         val all = snapshot?.filtered(state.topic).orEmpty()
-        subtitle.text =
-            snapshot?.let {
-                "${it.ranking.updatedText.ifBlank { "来源：红果官网热播榜" }}  ·  ${it.items.size} 部${if(state.topic.isNotEmpty()) "  ·  ${state.topic} ${all.size} 部（保留原榜名次）" else "  ·  筛选覆盖本榜全部作品"}"
-            } ?: "选择榜单，发现下一部好剧"
-        // 静默续期：旧榜单继续展示，只在状态行末尾提示后台更新。
-        if (snapshot != null && state.isRefreshing(state.board))
-            subtitle.text = subtitle.text.toString() + "  ·  正在后台更新…"
+        subtitle.text = if (snapshot != null && state.isRefreshing(state.board)) "正在后台更新…" else ""
         if (all.isEmpty()) {
             browser = null
             body.addView(

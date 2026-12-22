@@ -11,7 +11,7 @@ class EpisodeSummaryTest {
     fun labelsUseOneBasedResumePositionRatherThanClaimingWatchedEpisodeCount() {
         assertEquals("共 80 集\n看到第 12 集", EpisodeSummary.label(80, 11))
         assertEquals("共 80 集\n暂无本机进度", EpisodeSummary.label(80))
-        assertTrue(EpisodeSummary.label(80, account = true, ready = true).contains("近50条无观看记录"))
+        assertTrue(EpisodeSummary.label(80, account = true, ready = true).contains("暂无已加载进度"))
         assertTrue(EpisodeSummary.label(80, account = true, ready = false).contains("待刷新"))
         assertEquals("待上线\n暂不可观看", EpisodeSummary.label(0, pending = true))
         assertTrue(EpisodeSummary.label(0).startsWith("总集数待更新"))

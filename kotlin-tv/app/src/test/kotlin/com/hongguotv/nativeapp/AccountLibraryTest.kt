@@ -98,7 +98,11 @@ class AccountLibraryTest {
             assertFalse(texts(root).any { it.text.toString() == "本机收藏测试" })
             val source = texts(root).single { it.text.toString() == "账户收藏" }
             val refresh = texts(root).single { it.text.toString() == "刷新收藏" }
-            assertEquals(refresh.id, source.nextFocusUpId)
+            assertEquals(refresh.id, source.nextFocusRightId)
+            assertEquals(source.id, refresh.nextFocusLeftId)
+            assertEquals(texts(root).single { it.text.toString() == "收藏" }.id, source.nextFocusUpId)
+            assertSame(source.parent.parent, refresh.parent)
+            assertFalse(texts(root).any { it.text.toString() == "我的收藏" })
             @Suppress("UNCHECKED_CAST")
             val cards = get(activity, "catalogCards") as Map<String, View>
             assertEquals(source.id, cards.getValue("222").nextFocusUpId)
@@ -233,7 +237,7 @@ class AccountLibraryTest {
             assertTrue(texts(root).any { it.text.contains("登录红果后查看账户收藏") })
             assertEquals(
                 login.id,
-                texts(root).single { it.text.toString() == "账户收藏" }.nextFocusUpId,
+                texts(root).single { it.text.toString() == "账户收藏" }.nextFocusRightId,
             )
             texts(root).single { it.text.toString() == "本机收藏" }.performClick()
             assertTrue(texts(root).any { it.text.toString() == "本机依然存在" })

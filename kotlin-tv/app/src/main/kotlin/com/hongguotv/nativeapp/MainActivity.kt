@@ -741,7 +741,6 @@ class MainActivity : Activity() {
         searchButton = null
         searchActions.clear()
         historyManage = null
-        historyNote = null
         rankRefresh = null
         rankSubtitle = null
         collectionBack = null
@@ -884,7 +883,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private var historyNote: TextView? = null
     private val historyFilters = mutableMapOf<Boolean, HistoryFilter>()
     private fun historyFilter() = historyFilters[isAccountHistory()] ?: HistoryFilter.ALL
 
@@ -1306,25 +1304,23 @@ class MainActivity : Activity() {
                 )
             }
         } else if (tab > 2) {
-            val heading = row().apply { setPadding(0, dp(12), 0, dp(6)) }
-            heading.addView(
-                text(
-                        when (tab) {
-                            3 -> "我的收藏"
-                            4 -> "观看历史"
-                            else -> "账户预约"
-                        },
-                        25f,
-                    )
-                    .apply { setTypeface(null, Typeface.BOLD) },
-                lp(0, -2).apply { weight = 1f },
-            )
+            val heading = row().apply { setPadding(0, dp(6), 0, dp(8)) }
+            val sources = row()
+            heading.addView(sources, lp(-2, -2))
+            val feedback = text("", 12f, muted).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.END
+                setPadding(0, 0, dp(8), 0)
+            }
+            if (isLocalFavorites()) favoriteStatus = feedback
+            heading.addView(feedback, lp(0, -2).apply { weight = 1f })
             if (isLocalFavorites())
                 favoriteCheck =
                     addButton(heading, "检查更新") { favoriteMonitor.check(force = true) }
                         .apply { nextFocusUpId = nav[tab].id }
-            var filterButton: TextView? = null
             if (tab == 4) {
+                lateinit var filterButton: TextView
                 filterButton = addButton(heading, "筛选 · ${historyFilter().label}") {
                     val source = isAccountHistory()
                     val states = if (source) cloudAccount.historyRows().map { ViewingHint.cloud(it).finished }
@@ -1387,7 +1383,6 @@ class MainActivity : Activity() {
             }
             container.addView(heading)
             if (tab == 3 || tab == 4) {
-                val sources = row().apply { setPadding(0, dp(4), 0, dp(8)) }
                 val account =
                     if (tab == 3) librarySources.accountFavorites else librarySources.accountHistory
                 listOf(false, true).forEach { remote ->
@@ -1401,55 +1396,14 @@ class MainActivity : Activity() {
                             ) {
                                 switchLibrarySource(remote)
                             }
-                            .apply {
-                                nextFocusUpId =
-                                    historyManage?.id ?: favoriteCheck?.id ?: nav[tab].id
-                            }
                 }
-                sourceButtons.forEach { it.nextFocusDownId = it.id }
-                sourceButtons[0].nextFocusLeftId = sourceButtons[0].id
-                sourceButtons[0].nextFocusRightId = sourceButtons[1].id
-                sourceButtons[1].nextFocusLeftId = sourceButtons[0].id
-                sourceButtons[1].nextFocusRightId = sourceButtons[1].id
-                filterButton?.let { filter ->
-                    filter.nextFocusDownId = sourceButtons[if (account) 1 else 0].id
-                    sourceButtons[0].nextFocusUpId = filter.id
-                }
-                container.addView(sources)
-                nav.forEach { it.nextFocusDownId = sourceButtons[if (account) 1 else 0].id }
-                favoriteCheck?.nextFocusDownId = sourceButtons[if (account) 1 else 0].id
-                historyManage?.nextFocusDownId = sourceButtons[if (account) 1 else 0].id
-                val note =
-                    when {
-                        isAccountFavorites() ->
-                            "${cloudAccount.accountLabel} · ${cloudAccount.favoriteState().message}\n与手机红果同步；长按剧集可管理账户收藏"
-                        isAccountHistory() ->
-                            "${cloudAccount.accountLabel} · ${cloudAccount.historyStatus}\n向下浏览加载更多，筛选数量按已加载记录统计"
-                        isLocalHistory() -> "只保存在这台电视，管理和清空不影响账户历史"
-                        else -> "只保存在这台电视，不自动上传或合并到账户收藏"
-                    }
-                container.addView(text(note, 13f, muted).apply {
-                    if (isAccountHistory()) historyNote = this
-                    setPadding(0, 0, 0, dp(6))
-                })
-            }
-            if (tab == 5) {
-                val state = cloudAccount.reservationState(reservationOnline)
-                container.addView(
-                    text(
-                            "${cloudAccount.accountLabel} · ${state.message}\n每类读取最近 20 部预约，以下数量为当前已加载数",
-                            13f,
-                            muted,
-                        )
-                        .apply { setPadding(0, 0, 0, dp(6)) }
-                )
-                val filters = row()
+            } else {
                 for (online in listOf(true, false)) {
                     val category = cloudAccount.reservationState(online)
                     val count = if (category.loaded) category.rows.size.toString() else "—"
                     reservationFilters +=
                         addLibraryOption(
-                                filters,
+                                sources,
                                 "${if(online) "已上线" else "待上线"} · $count",
                                 reservationOnline == online,
                                 reservationFilters,
@@ -1460,23 +1414,21 @@ class MainActivity : Activity() {
                                 showCatalog()
                                 reservationFilters.getOrNull(if (online) 0 else 1)?.requestFocus()
                             }
-                            .apply { nextFocusUpId = historyManage!!.id }
                 }
-                reservationFilters.forEach {
-                    it.nextFocusLeftId = reservationFilters.first().id
-                    it.nextFocusRightId = reservationFilters.last().id
-                    it.nextFocusDownId = it.id
-                }
-                container.addView(filters)
-                historyManage?.nextFocusDownId =
-                    reservationFilters[if (reservationOnline) 0 else 1].id
-                nav.forEach { it.nextFocusDownId = historyManage!!.id }
             }
-            if (isLocalFavorites()) {
-                favoriteStatus =
-                    text(favoriteMonitor.status, 13f, muted).apply { setPadding(0, 0, 0, dp(6)) }
-                container.addView(favoriteStatus)
+            val tabs = if (tab == 5) reservationFilters else sourceButtons
+            val selected = tabs.first { it.isSelected }
+            val actions = (2 until heading.childCount).map { heading.getChildAt(it) }
+            val controls = tabs + actions
+            // 子页签聚焦即切换，左端可直接绕到操作区，避免切换本机与账户数据。
+            controls.forEachIndexed { index, view ->
+                view.nextFocusUpId = nav[tab].id
+                view.nextFocusDownId = selected.id
+                view.nextFocusLeftId = controls.getOrNull(index - 1)?.id ?: controls.last().id
+                view.nextFocusRightId = controls.getOrNull(index + 1)?.id ?: controls.first().id
             }
+            actions.firstOrNull()?.nextFocusLeftId = selected.id
+            nav.forEach { it.nextFocusDownId = selected.id }
         }
         val body = column()
         catalogBody = body
@@ -1617,7 +1569,7 @@ class MainActivity : Activity() {
         val preview = SeriesPreview(this)
         selectionPreview = preview
         body.addView(preview)
-        if (tab == 4 && catalog.isEmpty()) preview.visibility = View.GONE
+        if (tab in 3..5) preview.visibility = View.GONE
         if (tab == 4 && (catalog.isNotEmpty() || cloudAccount.historyAvailable && isAccountHistory())) {
             renderHistory(body, preview, focusNav)
             return
@@ -1929,6 +1881,9 @@ class MainActivity : Activity() {
         historyManage?.nextFocusDownId =
             reservationFilters.getOrNull(if (reservationOnline) 0 else 1)?.id ?: cards.first().id
         reservationFilters.forEach { it.nextFocusDownId = cards.first().id }
+        reservationFilters.firstOrNull { it.isSelected }?.let { selected ->
+            nav.forEach { it.nextFocusDownId = selected.id }
+        }
         favoriteCheck?.nextFocusDownId = cards.first().id
         collectionBack?.nextFocusDownId = cards.first().id
         resumeCards.forEachIndexed { index, v ->
@@ -2025,7 +1980,6 @@ class MainActivity : Activity() {
                     browser.fail(problem)
                     return@appendHistory
                 }
-                historyNote?.text = "${cloudAccount.accountLabel} · ${cloudAccount.historyStatus}\n向下浏览加载更多，筛选数量按已加载记录统计"
                 val previous = catalog.size
                 catalog = localItems()
                 if (catalog.size == previous && cloudAccount.historyAvailable) {
@@ -2035,7 +1989,6 @@ class MainActivity : Activity() {
                 browser.historyEnd = endLabel()
                 browser.append(catalog.drop(previous), cloudAccount.historyAvailable)
                 if (previous == 0) {
-                    preview.visibility = if (catalog.isEmpty()) View.GONE else View.VISIBLE
                     sourceButtons.forEach { it.nextFocusDownId = if (catalog.isEmpty()) it.id else browser.grid.id }
                     if (catalog.isNotEmpty()) browser.next.nextFocusUpId = browser.grid.id
                 }
