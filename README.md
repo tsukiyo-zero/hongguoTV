@@ -6,21 +6,25 @@
 
 ## 界面预览
 
-以下为更名前的实机截图，部分布局已有调整。点击图片可查看大图。
+点击截图查看大图。
 
 | 首页试播 | 分类找剧 | 热播榜 |
 | :---: | :---: | :---: |
-| ![首页试播](docs/screenshots/tv-home.png) | ![分类找剧](docs/screenshots/tv-discover.png) | ![热播榜](docs/screenshots/tv-ranking.png) |
-| **剧集详情** | **播放控制** | **选集** |
-| ![剧集详情](docs/screenshots/tv-detail.png) | ![播放控制](docs/screenshots/tv-player.png) | ![选集](docs/screenshots/tv-episodes.png) |
-| **收藏** | **观看历史** | **追剧预约** |
-| ![收藏](docs/screenshots/tv-favorites.png) | ![观看历史](docs/screenshots/tv-history.png) | ![追剧预约](docs/screenshots/tv-reservations.png) |
+| [![首页试播](docs/screenshots/guoying/home.jpg)](docs/screenshots/guoying/home.jpg) | [![分类找剧](docs/screenshots/guoying/discover.jpg)](docs/screenshots/guoying/discover.jpg) | [![热播榜](docs/screenshots/guoying/ranking.jpg)](docs/screenshots/guoying/ranking.jpg) |
+| **遥控器搜索** | **剧集详情** | **相关作品** |
+| [![遥控器搜索](docs/screenshots/guoying/search.jpg)](docs/screenshots/guoying/search.jpg) | [![剧集详情](docs/screenshots/guoying/detail.jpg)](docs/screenshots/guoying/detail.jpg) | [![相关作品](docs/screenshots/guoying/related.jpg)](docs/screenshots/guoying/related.jpg) |
+| **播放控制** | **播放选集** | **弹幕效果** |
+| [![播放控制](docs/screenshots/guoying/player.jpg)](docs/screenshots/guoying/player.jpg) | [![播放选集](docs/screenshots/guoying/episodes.jpg)](docs/screenshots/guoying/episodes.jpg) | [![弹幕效果](docs/screenshots/guoying/danmaku.jpg)](docs/screenshots/guoying/danmaku.jpg) |
+| **账户收藏** | **观看历史** | **账户预约** |
+| [![账户收藏](docs/screenshots/guoying/favorites.jpg)](docs/screenshots/guoying/favorites.jpg) | [![观看历史](docs/screenshots/guoying/history.jpg)](docs/screenshots/guoying/history.jpg) | [![账户预约](docs/screenshots/guoying/reservations.jpg)](docs/screenshots/guoying/reservations.jpg) |
+| **榜单题材筛选** | **本集评论** | **播放设置** |
+| [![榜单题材筛选](docs/screenshots/guoying/filter.jpg)](docs/screenshots/guoying/filter.jpg) | [![本集评论](docs/screenshots/guoying/comments.jpg)](docs/screenshots/guoying/comments.jpg) | [![播放设置](docs/screenshots/guoying/settings.jpg)](docs/screenshots/guoying/settings.jpg) |
 
 ## 安装与更新
 
 1. 从上方发布页下载 `.apk` 文件，传到电视或盒子上，打开并确认安装。无需另搭服务器。
 2. 打开果映 TV 即可观看。想使用账户收藏、云端续播和预约时，再用手机扫码登录。[本机与账户记录的区别](docs/ACCOUNT_SYNC.md)
-3. 后续在 **设置 → 版本与更新** 检查更新，下载完成后按系统提示确认安装。
+3. 后续在 **设置 → 应用与更新** 检查更新，下载完成后按系统提示确认安装。
 
 如果电视上已装「红果 TV」，请单独安装「果映 TV」。两者可以共存，本机记录和登录状态不会自动迁移。
 
