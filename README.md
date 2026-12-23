@@ -59,7 +59,7 @@
 
 想接着电视上的进度看，选「观看历史 → 本机历史」。想从账号记录的位置继续，选「账户历史」。两套记录分开保存，退出账号会保留本机记录。
 
-电视会尝试上传播放进度，手机和电视之间的进度可能有差异。详见[账号同步说明](docs/ACCOUNT_SYNC.md)。
+电视会尝试上传播放进度，手机和电视之间的进度可能有差异。
 
 ## 果映伴机
 
@@ -104,8 +104,17 @@
 
 </details>
 
-## 项目资料
+---
 
-[TV 构建](kotlin-tv/README.md) · [更新与发布](kotlin-tv/AUTO_UPDATES.md) · [开发指南](CONTRIBUTING.md) · [问题排查](docs/DEVELOPMENT_NOTES.md) · [Mac 客户端](desktop-mac/README.md)
+<details>
+<summary>开发者文档</summary>
 
-本项目与红果官方无关联，部分功能可能因平台接口变化而失效。项目采用 [GPL-3.0](LICENSE) 许可证，保留原作者版权及第三方声明（[TV 客户端](kotlin-tv/NOTICE.md) · [服务端](server/vendor/NOTICE.md)）。
+[TV 构建环境](kotlin-tv/README.md#构建环境) · [贡献指南](CONTRIBUTING.md) · [应用内更新与发布](kotlin-tv/AUTO_UPDATES.md)
+
+</details>
+
+## 许可证与声明
+
+本项目与红果官方无关联，部分功能可能因平台接口变化而失效。
+
+项目采用 [GPL-3.0](LICENSE) 许可证，保留原作者版权及第三方声明（[TV 客户端](kotlin-tv/NOTICE.md) · [历史服务端](server/vendor/NOTICE.md)）。
