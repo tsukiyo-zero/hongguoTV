@@ -21,3 +21,15 @@
 真实网络对照仅输出 HTTP 状态、正文大小、业务码和档位数量，不保存签名、Cookie、设备标识或媒体地址。自动测试包含旧签名兼容性、v5 合成向量的时间戳变体、实际压缩字节一致性、精确剧集匹配、取消、后台不注册、恢复次数上限和编码过滤。实体小米电视首帧、连续切集与弱网效果仍需用户验收；本次不进行正式发布。
 
 正式代码真实网络验收：同一目标集返回可选 720P；`RemoteVideo.prepare()` 成功读取并处理媒体头、完成解密样本准备，资源大小 12834640 字节。未执行完整媒体下载或电视画面验收，不能将此结果表述为实体电视已恢复。
+
+## 2026-12-24 签名信封与当前 App 请求形态更新
+
+服务端再次出现播放模型 HTTP 200/0B。对照同一个目标集（《逆转黄毛，校花跨城表白我第二季》第一集）及参考项目 [N3urda/hongguoTV](https://github.com/N3urda/hongguoTV) 0.16.37 的实现，差异集中在：
+
+- 当前客户端画像改为 **7.4.7.32 / versionCode 74732**；
+- `POST https://reading.snssdk.com/novel/player/video_model/v1/` 的请求体改为**单集扁平对象**：
+  `video_id`、`video_id_type=0`、`device_level=4`、`need_all_video_definition=true`、`need_mp4_align=false`、`use_os_player=false`、`video_platform=1024`、`source=4`、`from_video_id=""`；
+- V5 Medusa 信封补齐设备令牌（f5/f16，`A` + 24 字符 base64url nonce）、设备字段至 f38 和 env 字段（含 `envLaunch`、`envPid` 及时间戳子结构）；
+- 计数块改为 `305 / 4 / 694367 / 1621072674`，wire field 21 由 312 改为 **369**（7.4.7.32 客户端实际请求值）。
+
+保留原有 v5 签名器与 `video_model/v1` 为主形态，其余形态继续兜底。本地实测两季目标集均返回 `720P / bytevc1`，真实首帧仍需用户实机验收。参考实现为 GPL-3.0-only。

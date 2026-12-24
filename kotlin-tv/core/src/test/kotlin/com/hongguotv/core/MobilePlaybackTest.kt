@@ -40,6 +40,12 @@ class MobilePlaybackTest {
             val json = JSONObject(GZIPInputStream(bytes.inputStream()).reader().readText())
             assertEquals("123", json.getString("video_id"))
             assertFalse(json.has("mixed_video_id_map"))
+            assertEquals("74732", request.url.queryParameter("version_code"))
+            assertEquals("7.4.7.32", request.url.queryParameter("version_name"))
+            assertEquals(4, json.getInt("device_level"))
+            assertEquals(4, json.getInt("source"))
+            assertEquals(1024, json.getInt("video_platform"))
+            assertTrue(json.getBoolean("need_all_video_definition"))
         }
         val result = MobilePlayback.videoModelCurrent("123", device, client, signer, 1000)
         assertEquals(1, result.getJSONObject("video_model").getJSONArray("video_list").length())
