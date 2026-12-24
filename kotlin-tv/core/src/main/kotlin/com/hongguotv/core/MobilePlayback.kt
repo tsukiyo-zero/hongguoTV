@@ -51,7 +51,7 @@ internal object MobilePlayback {
             now = now,
             path = "/novel/player/video_model/v1/",
             payload =
-                """{"video_id":"$id","biz_param":{"detail_page_version":0,"device_level":2,"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024}}""",
+                """{"video_id":"$id","video_id_type":0,"device_level":4,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"video_platform":1024,"source":4,"from_video_id":""}""",
             shapeLabel = "video-model-current",
         )
 
@@ -59,8 +59,8 @@ internal object MobilePlayback {
     private fun currentAppQuery(device: Map<String, String>, now: Long): Map<String, String> =
         linkedMapOf(
             "aid" to "8662", "app_name" to "novelread",
-            "version_code" to "74532", "version_name" to "7.4.5.32",
-            "update_version_code" to "74532", "manifest_version_code" to "74532",
+            "version_code" to "74732", "version_name" to "7.4.7.32",
+            "update_version_code" to "74732", "manifest_version_code" to "74732",
             "os" to "android", "ssmix" to "a", "channel" to "update_64",
             "device_platform" to "android", "device_type" to "25053RT47C",
             "device_brand" to "Redmi", "os_version" to "16", "os_api" to "36",
