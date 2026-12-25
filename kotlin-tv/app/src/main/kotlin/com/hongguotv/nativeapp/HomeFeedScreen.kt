@@ -310,6 +310,10 @@ internal class HomeFeedScreen(
         paintActions()
     }
 
+    // 试播中的提示文案：伴机源标注转码，直连源保持原有第一集文案。
+    private fun trialPlayingLabel() =
+        if (clip?.relay != null) "伴机转码试播 · 喜欢就看全集" else "第一集试播 · 喜欢就看全集"
+
     private fun bindPlayer(playback: TrialPlayback) {
         playback.onError = { error -> lastPlaybackError = error }
         playback.status = { value ->
@@ -317,12 +321,12 @@ internal class HomeFeedScreen(
                 when (value) {
                     TrialStatus.BUFFERING -> {
                         status.visibility = View.VISIBLE
-                        status.text = "正在加载第一集…"
+                        status.text = if (clip?.relay != null) "正在加载伴机试播…" else "正在加载第一集…"
                     }
                     TrialStatus.READY -> {
                         status.visibility = if (state.userPaused) View.VISIBLE else View.GONE
                         failed = false
-                        status.text = if (state.userPaused) "试播已暂停" else "第一集试播 · 喜欢就看全集"
+                        status.text = if (state.userPaused) "试播已暂停" else trialPlayingLabel()
                         paintActions()
                         prefetchUpcoming()
                     }
@@ -626,7 +630,17 @@ internal class HomeFeedScreen(
                         status.visibility = View.VISIBLE
                         val message =
                             networkErrorText(error) ?: error.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(90)
-                        if (error is NoNewRecommendationsException) {
+                        val relayFailure =
+                            generateSequence<Throwable>(error) { it.cause }.take(8).any {
+                                it is RelayException ||
+                                    it is RelayWaitTimeoutException ||
+                                    it is RelaySessionRejectedException ||
+                                    it is RelaySessionInvalidatedException
+                            }
+                        if (relayFailure) {
+                            // 伴机失败停留在当前作品，不跳过也不改动推荐列表与去重状态。
+                            status.text = "伴机试播暂不可用 · $message\n可重试试播或按 ↑ ↓ 换一部"
+                        } else if (error is NoNewRecommendationsException) {
                             exhaustedCursors += requestedCursor
                             status.text = "推荐接口未返回新作品 · 最近已去重 ${error.rememberedCount} 部\n可稍后换一批，或切换漫剧、真人剧继续发现"
                         } else if (recoverTrial && trialRecoveryAttempts > 0) {
@@ -707,11 +721,22 @@ internal class HomeFeedScreen(
             val pending = Runnable {
                 pendingTrial = null
                 if (!closed && active && token == generation && state.current?.id == series.id)
-                    request({ backend.trial(series) }, { it.close() }, recoverTrial = true, done = ::attach)
+                    requestTrial(series)
             }
             pendingTrial = pending
             main.postDelayed(pending, 300)
-        } else request({ backend.trial(series) }, { it.close() }, recoverTrial = true, done = ::attach)
+        } else requestTrial(series)
+    }
+
+    // 前台试播请求：伴机准备阶段由后端回调状态文案，结果按既有请求生命周期交付或释放。
+    private fun requestTrial(series: Series) {
+        val relayHint: (String) -> Unit = { waiting ->
+            main.post {
+                if (!closed && active && loading && clip == null && state.current?.id == series.id)
+                    status.text = waiting
+            }
+        }
+        request({ backend.trial(series, relayHint) }, { it.close() }, recoverTrial = true, done = ::attach)
     }
 
     private fun attach(next: TrialClip) {
@@ -720,10 +745,11 @@ internal class HomeFeedScreen(
         val series = next.detail.series
         val tags = series.tags.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
         meta.text =
-            if (next.trialEpisodeIndex > 1) {
-                "第一集暂不支持电视播放 · 试播第 ${next.trialEpisodeIndex} 集 · 共 ${next.episodeCount} 集$tags"
-            } else {
-                "第一集试播 · 共 ${next.episodeCount} 集$tags"
+            when {
+                next.relay != null -> "伴机转码试播 · 共 ${next.episodeCount} 集$tags"
+                next.trialEpisodeIndex > 1 ->
+                    "第一集暂不支持电视播放 · 试播第 ${next.trialEpisodeIndex} 集 · 共 ${next.episodeCount} 集$tags"
+                else -> "第一集试播 · 共 ${next.episodeCount} 集$tags"
             }
         if (series.description.isNotBlank()) intro.text = series.description
         val autoplay = active && !state.userPaused && !state.ended
@@ -932,7 +958,7 @@ internal class HomeFeedScreen(
             } else if (active) playback.resume()
         }
         status.visibility = if (state.userPaused) View.VISIBLE else View.GONE
-        status.text = if (state.userPaused) "试播已暂停" else "第一集试播 · 喜欢就看全集"
+        status.text = if (state.userPaused) "试播已暂停" else trialPlayingLabel()
         paintActions()
     }
 

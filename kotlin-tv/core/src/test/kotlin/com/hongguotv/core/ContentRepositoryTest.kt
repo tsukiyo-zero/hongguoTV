@@ -1019,7 +1019,54 @@ class ContentRepositoryTest {
                 Triple(720, "ByteVC2", "https://example.com/unsupported"),
                 Triple(480, "bvc2", "https://example.com/unsupported2"),
             )
-        assertThrows(IOException::class.java) { repo.stream("123", 720) }
+        // 全档 bytevc2 属于确定性不可播，异常类型供试播后移与伴机兜底识别。
+        assertThrows(NoPlayableQualityException::class.java) { repo.stream("123", 720) }
+    }
+
+    @Test
+    fun allBytevc2InlineModelIsDeterministicUnplayable() {
+        val repo =
+            repository { _ ->
+                JSONObject()
+                    .put("code", 0)
+                    .put(
+                        "data",
+                        JSONObject().put(
+                            "123",
+                            JSONObject().put(
+                                "video_model",
+                                JSONObject().put(
+                                    "video_list",
+                                    JSONArray().put(
+                                        JSONObject()
+                                            .put("main_url", "https://example.com/unsupported")
+                                            .put(
+                                                "video_meta",
+                                                JSONObject()
+                                                    .put("definition", "720p")
+                                                    .put("codec_type", "bytevc2")
+                                                    .put("vwidth", 720)
+                                                    .put("vheight", 1280),
+                                            )
+                                            .put("encrypt_info", JSONObject().put("encrypt", false)),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    )
+                    .toString()
+            }
+        assertThrows(NoPlayableQualityException::class.java) { repo.legacyStreamLadder("123") }
+    }
+
+    @Test
+    fun emptyVideoListWithoutFallbackStaysOrdinaryFormatFailure() {
+        val repo =
+            repository { _ ->
+                """{"code":0,"data":{"123":{"video_model":{"video_list":[]}}}}"""
+            }
+        val error = assertThrows(IOException::class.java) { repo.legacyStreamLadder("123") }
+        assertFalse(error is NoPlayableQualityException)
     }
 
     @Test
