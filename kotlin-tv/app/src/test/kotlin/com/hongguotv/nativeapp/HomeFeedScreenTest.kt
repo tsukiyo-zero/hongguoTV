@@ -158,6 +158,22 @@ class HomeFeedScreenTest {
         if (view is ViewGroup) (0 until view.childCount).flatMap { texts(view.getChildAt(it)) }
         else if (view is TextView) listOf(view) else emptyList()
 
+    /** 构造伴机试播片段，关闭时把会话 ID 记入 stopped 供生命周期断言。 */
+    private fun relayClip(series: Series, stopped: MutableList<String>) =
+        TrialClip(
+            Detail(series, listOf(series.id + "01", series.id + "02")),
+            video = null,
+            relay =
+                RelayTrialSource(
+                    hlsUrl = "http://127.0.0.1:46521/hls/sess-${series.id}/index.m3u8",
+                    sessionId = "sess-${series.id}",
+                    host = "127.0.0.1:46521",
+                    token = "tok",
+                    qualityLabel = "720P源",
+                    stop = { _, session -> stopped += session },
+                ),
+        )
+
     private inner class TrialRecoveryFixture(
         autoPreview: Boolean = true,
         failure: (String, Int) -> Throwable?,
@@ -790,6 +806,167 @@ class HomeFeedScreenTest {
             } finally {
                 next.close()
             }
+        } finally {
+            screen.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun relayTrialShowsTranscodeLabelAndFailureStaysOnCurrentWork() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val state = DramaFeedState()
+        val stopped = mutableListOf<String>()
+        var relayStarts = 0
+        val backend =
+            object : Backend(3) {
+                override fun trial(series: Series, onStatus: (String) -> Unit): TrialClip {
+                    if (series.id == "1") {
+                        relayStarts++
+                        onStatus("正在由伴机转码…")
+                        return relayClip(series, stopped)
+                    }
+                    return super.trial(series)
+                }
+            }
+        val player = Playback(activity)
+        val screen =
+            HomeFeedScreen(
+                activity,
+                state,
+                listOf(TextView(activity)),
+                {},
+                { _, _ -> },
+                { "账户收藏" },
+                backend,
+                player,
+            )
+        try {
+            activity.setContentView(screen)
+            screen.start(true, false)
+            pump(screen)
+            assertEquals("1", player.loaded)
+            assertEquals(1, relayStarts)
+            assertTrue(texts(screen).any { it.text.contains("伴机转码试播") })
+            assertTrue(texts(screen).any { it.text == "正在由伴机转码…" })
+            player.status?.invoke(TrialStatus.BUFFERING)
+            assertTrue(texts(screen).any { it.text == "正在加载伴机试播…" })
+            player.status?.invoke(TrialStatus.READY)
+            assertTrue(texts(screen).any { it.text == "伴机转码试播 · 喜欢就看全集" })
+            // 伴机播放失败：停留在当前作品，不跳过、不改推荐列表与分页序号。
+            player.status?.invoke(TrialStatus.ERROR)
+            assertTrue(texts(screen).any { it.text.contains("试播暂不可用") })
+            assertEquals("1", state.current?.id)
+            assertEquals(0, state.index)
+            assertEquals(3, state.items.size)
+            assertEquals(1, relayStarts)
+            assertTrue(texts(screen).any { it.text == "重试试播" })
+        } finally {
+            screen.close()
+            controller.pause().stop().destroy()
+        }
+        assertEquals(listOf("sess-1"), stopped)
+    }
+
+    @Test
+    fun relayFailureShowsErrorWithoutSkippingAndManualSwitchStillWorks() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val state = DramaFeedState()
+        val backend =
+            object : Backend(2) {
+                override fun trial(series: Series, onStatus: (String) -> Unit): TrialClip {
+                    if (series.id == "1") throw RelayException("伴机不可达（1.2.3.4:46521）")
+                    return super.trial(series)
+                }
+            }
+        val player = Playback(activity)
+        val screen =
+            HomeFeedScreen(
+                activity,
+                state,
+                listOf(TextView(activity)),
+                {},
+                { _, _ -> },
+                { "账户收藏" },
+                backend,
+                player,
+            )
+        try {
+            activity.setContentView(screen)
+            screen.start(true, false)
+            pump(screen)
+            assertTrue(texts(screen).any { it.text.contains("伴机试播暂不可用 · 伴机不可达") })
+            assertEquals("1", state.current?.id)
+            assertEquals(0, state.index)
+            assertEquals(2, state.items.size)
+            assertTrue(texts(screen).any { it.text == "重试试播" })
+            // 失败后用户仍可手动换一部，列表顺序与去重状态不被修改。
+            val stage = get(screen, "stage") as View
+            stage.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN))
+            pump(screen)
+            assertEquals("2", state.current?.id)
+            assertEquals("2", player.loaded)
+            assertEquals(2, state.items.size)
+        } finally {
+            screen.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun relayClipIsReusedAcrossPauseAndSwitchAndStoppedOnCacheClear() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val state = DramaFeedState()
+        val stopped = mutableListOf<String>()
+        val relayStarts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val backend =
+            object : Backend(3) {
+                override fun trial(series: Series, onStatus: (String) -> Unit): TrialClip {
+                    relayStarts[series.id] = (relayStarts[series.id] ?: 0) + 1
+                    return if (series.id == "1") relayClip(series, stopped) else super.trial(series)
+                }
+            }
+        val player = Playback(activity)
+        val screen =
+            HomeFeedScreen(
+                activity,
+                state,
+                listOf(TextView(activity)),
+                {},
+                { _, _ -> },
+                { "账户收藏" },
+                backend,
+                player,
+            )
+        try {
+            activity.setContentView(screen)
+            screen.start(true, false)
+            pump(screen)
+            assertEquals("1", player.loaded)
+            // 页面暂停保留会话与片段，恢复时不重建会话。
+            screen.pause()
+            assertTrue(stopped.isEmpty())
+            screen.resume()
+            pump(screen)
+            assertEquals(1, relayStarts["1"])
+            // 切到下一部时上一部保留在试播缓存窗口，不立即停止会话。
+            val stage = get(screen, "stage") as View
+            stage.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN))
+            pump(screen)
+            assertEquals("2", player.loaded)
+            assertTrue(stopped.isEmpty())
+            // 切回缓存的伴机片段直接复用，不重复创建会话。
+            stage.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP))
+            pump(screen)
+            assertEquals("1", player.loaded)
+            assertEquals(1, relayStarts["1"])
+            // 清理缓存（换一批）关闭当前伴机片段并停止会话。
+            texts(screen).first { it.text == "换一批" }.performClick()
+            pump(screen)
+            assertEquals(listOf("sess-1"), stopped)
         } finally {
             screen.close()
             controller.pause().stop().destroy()

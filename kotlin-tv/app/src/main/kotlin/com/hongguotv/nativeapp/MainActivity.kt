@@ -958,6 +958,8 @@ class MainActivity : Activity() {
                         library.maxQuality,
                         account = cloudAccount.recommendationCredentials(),
                         startupCache = cloudAccount.recommendationStartupCache(),
+                        // 首页试播兜底网关：复用伴机设置与协议规则，仅在直连前三集全不可播时按需创建。
+                        relay = DefaultTrialRelayGateway(RelayStore(this)),
                     ),
                     autoPreview = library.homeAutoplay,
                     resumeHint = catalogProgress::latestResume,

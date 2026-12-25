@@ -1353,8 +1353,9 @@ constructor(
             ?: throw IOException("播放信息格式异常")
         // The current model already carries plain media URLs, dimensions and CENC keys.
         // Only use the legacy fallback endpoint when this shape has no usable rendition.
+        val inlineRows = model.optJSONArray("video_list")?.objects().orEmpty()
         val inline =
-            model.optJSONArray("video_list")?.objects().orEmpty().mapNotNull { row ->
+            inlineRows.mapNotNull { row ->
                 runCatching {
                         val meta = row.optJSONObject("video_meta") ?: return@runCatching null
                         val encryption =
@@ -1391,7 +1392,11 @@ constructor(
                     .getOrNull()
             }
         if (inline.isNotEmpty()) return StreamLadder(inline)
-        val raw = model.opt("fallback_api") ?: throw IOException("没有电视可播放的清晰度，请稍后再试或选择其他剧集")
+        val raw = model.opt("fallback_api") ?: run {
+            // 非空 video_list 解析后没有任何可用档位（典型为全档 bytevc2）：属于确定性不可播。
+            if (inlineRows.isNotEmpty()) throw NoPlayableQualityException()
+            throw IOException("没有电视可播放的清晰度，请稍后再试或选择其他剧集")
+        }
         val fallback =
             when (raw) {
                 is JSONObject -> raw.str("fallback_api")
@@ -1468,7 +1473,11 @@ constructor(
                     }
                     .getOrNull()
             }
-        if (renditions.isEmpty()) throw IOException("没有电视可播放的清晰度，请稍后再试或选择其他剧集")
+        if (renditions.isEmpty()) {
+            // 供给返回了档位但解析后没有可用档位（全档 bytevc2 等）：按确定性不可播向上传递。
+            if (videoList.length() > 0) throw NoPlayableQualityException()
+            throw IOException("没有电视可播放的清晰度，请稍后再试或选择其他剧集")
+        }
         return StreamLadder(renditions)
     }
 

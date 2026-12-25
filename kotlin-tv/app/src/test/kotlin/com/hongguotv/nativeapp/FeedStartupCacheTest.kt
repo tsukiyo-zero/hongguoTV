@@ -276,7 +276,7 @@ class FeedStartupCacheTest {
                     backend.trial(result.items.single()).use { clip ->
                         assertEquals("10101", clip.episodeId)
                         assertEquals(2, clip.episodeCount)
-                        assertEquals(32 * 1024, clip.video.cachedBytes(0))
+                        assertEquals(32 * 1024, clip.video!!.cachedBytes(0))
                     }
                 } finally {
                     backend.close()

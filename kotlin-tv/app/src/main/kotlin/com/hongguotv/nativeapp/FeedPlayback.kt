@@ -6,7 +6,10 @@ package com.hongguotv.nativeapp
 import android.content.Context
 import android.view.View
 import androidx.media3.common.*
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.*
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager
 import androidx.media3.exoplayer.source.preload.TargetPreloadStatusControl
@@ -17,18 +20,37 @@ import java.io.Closeable
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 
+/** 伴机试播源：HLS 地址、令牌与关闭时停止会话的入口。 */
+internal data class RelayTrialSource(
+    val hlsUrl: String,
+    val sessionId: String,
+    val host: String,
+    val token: String,
+    val qualityLabel: String,
+    val stop: (String, String) -> Unit,
+)
+
 internal data class TrialClip(
     val detail: Detail,
-    val video: RemoteVideo,
+    // 直连源与伴机源二选一：伴机片段没有直连 RemoteVideo。
+    val video: RemoteVideo?,
     val episodeCount: Int = detail.episodes.size,
     val track: VideoTracks.Track? = null,
     // 实际试播集的集内序号（1 起）：bytevc2 锁定集后移换集后 >1，界面据此改文案。
     val trialEpisodeIndex: Int = 1,
+    val relay: RelayTrialSource? = null,
 ) : Closeable {
+    private val shutdown = java.util.concurrent.atomic.AtomicBoolean(false)
+
     val episodeId
         get() = detail.episodes.first()
 
-    override fun close() = video.close()
+    override fun close() {
+        // 片段可能被界面与缓存路径重复关闭，保证直连释放与伴机 DELETE 只触发一次。
+        if (!shutdown.compareAndSet(false, true)) return
+        video?.close()
+        relay?.let { it.stop(it.host, it.sessionId) }
+    }
 }
 
 internal interface FeedBackend : Closeable {
@@ -56,6 +78,9 @@ internal interface FeedBackend : Closeable {
 
     fun trial(series: Series): TrialClip = prepare(detail(series))
 
+    /** 带准备阶段提示的试播入口；默认忽略提示，兼容既有测试后端实现。 */
+    fun trial(series: Series, onStatus: (String) -> Unit): TrialClip = trial(series)
+
     fun preload(series: Series): TrialClip = prefetch(detail(series))
 
     /** 首页展示过一部作品时通知后端，供下次冷启动跳过重复内容。 */
@@ -78,6 +103,8 @@ internal class PublicFeedBackend(
     account: AccountCredentials? = null,
     private val startupCache: FeedStartupCache? = null,
     private val playbackSession: PlaybackDeviceSession = PlaybackDeviceSession.shared,
+    // 首页试播伴机兜底网关；为空或未启用时保持直连失败行为，不影响作品列表。
+    private val relay: TrialRelayGateway? = null,
 ) : FeedBackend {
     companion object {
         // Reuse idle public TLS connections across homepage visits. Dispatchers remain per backend,
@@ -218,16 +245,14 @@ internal class PublicFeedBackend(
     )
 
     // 第一集优先；bytevc2 锁定集（该集无电视可解码档）后移，最多探到第三集并回报实际序号。
-    // 全部不可解时给确定性文案，不再报「暂时没有可试播的剧集」。
-    private fun openTrialEpisode(series: Series, hint: TrialHint, speculative: Boolean): OpenedTrial {
+    // 前三集全部确定性不可播时返回 null，由调用方决定是否走伴机兜底；网络类异常原样上抛。
+    private fun openTrialEpisode(series: Series, hint: TrialHint, speculative: Boolean): OpenedTrial? {
         try {
             return OpenedTrial(timed("play-address") { open(hint.episodeId, speculative) }, hint.episodeId, 1)
         } catch (problem: NoPlayableQualityException) {
             val full = detail(series)
-            val found =
-                firstPlayableEpisode(full.episodes, 1) { open(it, speculative) }
-                    ?: throw java.io.IOException("该剧暂无电视可解码的清晰度")
-            return OpenedTrial(found.first, full.episodes[found.second], found.second + 1)
+            val found = firstPlayableEpisode(full.episodes, 1) { open(it, speculative) }
+            return found?.let { OpenedTrial(it.first, full.episodes[it.second], it.second + 1) }
         }
     }
 
@@ -244,9 +269,16 @@ internal class PublicFeedBackend(
         )
     }
 
-    override fun trial(series: Series): TrialClip = trial(series, speculative = false)
+    override fun trial(series: Series): TrialClip = trial(series, speculative = false) {}
 
-    private fun trial(series: Series, speculative: Boolean): TrialClip {
+    override fun trial(series: Series, onStatus: (String) -> Unit): TrialClip =
+        trial(series, speculative = false, onStatus = onStatus)
+
+    private fun trial(
+        series: Series,
+        speculative: Boolean,
+        onStatus: (String) -> Unit = {},
+    ): TrialClip {
         val hint =
             synchronized(trialHints) { trialHints[series.id] }
                 ?: run {
@@ -274,21 +306,50 @@ internal class PublicFeedBackend(
                     verified
                 }
         val openedTrial = openTrialEpisode(series, hint, speculative)
-        return TrialClip(
-            Detail(series, listOf(openedTrial.episodeId)),
-            openedTrial.opened.video,
-            hint.episodeCount,
-            openedTrial.opened.track,
-            openedTrial.displayIndex,
-        )
+        if (openedTrial != null) {
+            return TrialClip(
+                Detail(series, listOf(openedTrial.episodeId)),
+                openedTrial.opened.video,
+                hint.episodeCount,
+                openedTrial.opened.track,
+                openedTrial.displayIndex,
+            )
+        }
+        val gateway = relay
+        // 只有前台当前停留作品允许创建伴机会话；后台预加载/推测试播绝不占用伴机。
+        if (!speculative && gateway != null && gateway.enabled()) {
+            val playback =
+                timed("trial-relay") {
+                    gateway.open(repository, hint.episodeId) { waiting -> onStatus(waiting) }
+                }
+            return TrialClip(
+                Detail(series, listOf(hint.episodeId)),
+                video = null,
+                episodeCount = hint.episodeCount,
+                track = null,
+                trialEpisodeIndex = 1,
+                relay =
+                    RelayTrialSource(
+                        hlsUrl = playback.hlsUrl,
+                        sessionId = playback.sessionId,
+                        host = playback.host,
+                        token = playback.token,
+                        qualityLabel = playback.qualityLabel,
+                        stop = gateway::stop,
+                    ),
+            )
+        }
+        throw java.io.IOException("该剧暂无电视可解码的清晰度")
     }
 
-    // 后台只轻量准备一次，不消耗前台恢复额度；成功后立即交付视频索引。
+    // 后台只轻量准备一次，不消耗前台恢复额度；成功后立即交付视频索引；推测预加载不走伴机。
     override fun preload(series: Series): TrialClip = trial(series, speculative = true)
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         flushDisplayed()
+        // 页面关闭时释放伴机试播网关的本地线程；已登记的停止任务继续执行。
+        relay?.close()
         // Idle TLS socket closure may write close_notify. Never do it on Android's UI thread.
         Thread(
                 {
@@ -397,6 +458,8 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
     private val preloadManager = preloadBuilder.build()
     private val player = preloadBuilder.buildExoPlayer()
     private val items = linkedMapOf<String, MediaItem>()
+    // 伴机片段不进入预加载管理器，按需持有 HLS 媒体源并在清理时同步释放。
+    private val relaySources = linkedMapOf<String, MediaSource>()
     private val surface =
         PlayerView(context).apply {
             useController = false
@@ -482,8 +545,20 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
 
     private fun key(clip: TrialClip) = clip.detail.series.id + ":" + clip.episodeId
 
-    private fun source(clip: TrialClip) =
-        ProgressiveMediaSource.Factory { VideoDataSource(clip.video) }
+    private fun source(clip: TrialClip): MediaSource {
+        val relay = clip.relay
+        if (relay != null) {
+            // 伴机 HLS 源：令牌通过默认请求头附带，播放器预加载管理器不接管该源。
+            return HlsMediaSource.Factory(relayTrialDataSourceFactory(relay.token))
+                .createMediaSource(
+                    MediaItem.Builder()
+                        .setMediaId(key(clip))
+                        .setUri(relay.hlsUrl)
+                        .setMimeType(MimeTypes.APPLICATION_M3U8)
+                        .build()
+                )
+        }
+        return ProgressiveMediaSource.Factory { VideoDataSource(checkNotNull(clip.video)) }
             .createMediaSource(
                 MediaItem.Builder()
                     .setMediaId(key(clip))
@@ -491,6 +566,7 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
                     .setMimeType(MimeTypes.VIDEO_MP4)
                     .build()
             )
+    }
 
     override fun setCurrentIndex(index: Int) {
         currentIndex = index
@@ -502,18 +578,23 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
     private fun register(clip: TrialClip, index: Int): MediaItem =
         items.getOrPut(key(clip)) {
             val source = source(clip)
-            preloadManager.add(source, index)
+            if (clip.relay == null) {
+                preloadManager.add(source, index)
+            } else {
+                relaySources[key(clip)] = source
+            }
             source.mediaItem
         }
 
     private fun play(clip: TrialClip, position: Long, autoplay: Boolean) {
+        val id = key(clip)
         val item = register(clip, currentIndex)
-        activeId = key(clip)
+        activeId = id
         startedAt = android.os.SystemClock.elapsedRealtime()
-        player.setMediaSource(
-            checkNotNull(preloadManager.getMediaSource(item)),
-            position.coerceAtLeast(0),
-        )
+        val mediaSource =
+            if (clip.relay != null) checkNotNull(relaySources[id])
+            else checkNotNull(preloadManager.getMediaSource(item))
+        player.setMediaSource(mediaSource, position.coerceAtLeast(0))
         player.prepare()
         player.playWhenReady = autoplay
     }
@@ -523,12 +604,16 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
 
     override fun queue(clip: TrialClip, index: Int) {
         register(clip, index)
-        preloadManager.invalidate()
+        // 预加载管理器只服务直连片段；伴机片段仅登记媒体项供后续选择。
+        if (clip.relay == null) preloadManager.invalidate()
     }
 
     override fun remove(seriesId: String) {
         val id = items.keys.firstOrNull { it.startsWith("$seriesId:") } ?: return
-        if (id != activeId) items.remove(id)?.let { preloadManager.remove(it) }
+        if (id == activeId) return
+        val relaySource = relaySources.remove(id)
+        val item = items.remove(id) ?: return
+        if (relaySource == null) preloadManager.remove(item)
     }
 
     override fun select(clip: TrialClip, position: Long, autoplay: Boolean): Boolean {
@@ -559,6 +644,7 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
         player.clearMediaItems()
         preloadManager.reset()
         items.clear()
+        relaySources.clear()
     }
 
     override fun release() {
@@ -567,5 +653,14 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
         player.release()
         preloadManager.release()
         items.clear()
+        relaySources.clear()
     }
 }
+
+/** 伴机试播 HLS 数据源：配置令牌后所有播放列表与分段请求都携带 X-Relay-Token。 */
+internal fun relayTrialDataSourceFactory(
+    token: String,
+): androidx.media3.datasource.HttpDataSource.Factory =
+    DefaultHttpDataSource.Factory().apply {
+        if (token.isNotBlank()) setDefaultRequestProperties(mapOf("X-Relay-Token" to token))
+    }
