@@ -658,6 +658,7 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
 }
 
 /** 伴机试播 HLS 数据源：配置令牌后所有播放列表与分段请求都携带 X-Relay-Token。 */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun relayTrialDataSourceFactory(
     token: String,
 ): androidx.media3.datasource.HttpDataSource.Factory =

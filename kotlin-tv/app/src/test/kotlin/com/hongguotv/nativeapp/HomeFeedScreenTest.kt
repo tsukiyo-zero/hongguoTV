@@ -946,6 +946,9 @@ class HomeFeedScreenTest {
             screen.start(true, false)
             pump(screen)
             assertEquals("1", player.loaded)
+            // 显式完成下一部的预加载，避免 CI 慢机上预加载与切换竞争导致断言不稳定。
+            player.status?.invoke(TrialStatus.READY)
+            finishPrefetch(screen)
             // 页面暂停保留会话与片段，恢复时不重建会话。
             screen.pause()
             assertTrue(stopped.isEmpty())
