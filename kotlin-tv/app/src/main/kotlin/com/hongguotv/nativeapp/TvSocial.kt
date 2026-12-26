@@ -121,6 +121,7 @@ class TvSocial(
         worker.submit {
             try {
                 val page = request.run { timed.read(ids.first, ids.second, start, duration, cursor) }
+                emoji.prepare(page.getJSONArray("items"), "text")
                 main.post {
                     if (ticket != generation || !active) return@post
                     loading = false
@@ -376,6 +377,7 @@ class TvSocial(
                                     readReviews(ids.first, ids.second).getJSONObject("reviews")
                                 else readComments(ids.first, ids.second, sent)
                             }
+                        emoji.prepare(page.getJSONArray("items"), "content")
                         main.post {
                             if (
                                 disposed ||
@@ -477,6 +479,13 @@ class TvSocial(
         private var items: List<DanmakuItem> = emptyList()
         private var scheduled: List<ScheduledDanmaku> = emptyList()
 
+        private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val target = RectF()
+        private var lines = emptyMap<String, BulletLine>()
+        private var lineSize = 0f
+        private var imageTop = 0f
+        private var textTop = 0f
+
         /** 最近一次排程因严格零重叠被丢弃的数量，供诊断展示。 */
         private var lastDropped = 0
 
@@ -527,21 +536,30 @@ class TvSocial(
             )
             // 画布尚未布局时无法做几何判定，等 onSizeChanged 再排。
             if (width <= 0 || lanes <= 0) {
+                lines = emptyMap()
                 scheduled = emptyList()
                 lastDropped = 0
                 invalidate()
                 return
             }
+            val previous = if (lineSize == paint.textSize) lines else emptyMap()
+            val current = HashMap<String, BulletLine>()
+            lineSize = paint.textSize
+            textTop = metrics.top
+            imageTop = (metrics.ascent + metrics.descent - lineSize) / 2f
             val result =
                 DanmakuLayout.assign(
                     items = items,
                     lanes = lanes,
                     travelMs = travel,
                     screenWidthPx = width,
-                    widthOf = { paint.measureText(it) },
+                    widthOf = { text ->
+                        current.getOrPut(text) { previous[text] ?: emoji.layout(text, paint) }.width
+                    },
                     merge = prefs.getBoolean("merge", true),
                 )
-            scheduled = result.scheduled
+            lines = current
+            scheduled = result.scheduled.sortedBy { it.startMs }
             lastDropped = result.droppedCount
             invalidate()
         }
@@ -558,27 +576,43 @@ class TvSocial(
             if (!active || !prefs.getBoolean("enabled", true)) return
             val now = p.currentPosition
             val travel = prefs.getInt("travel", 12000).coerceAtLeast(1)
-            paint.textSize = dp(prefs.getInt("font", 24)).toFloat()
             val alpha = (prefs.getInt("alpha", 85).coerceIn(20, 100) * 255 / 100)
             val lineHeight = (paint.textSize + dp(12)).toInt()
-            val baseline = areaTop() - paint.fontMetrics.top
+            val baseline = areaTop() - textTop
             // 只绘制当前有效的弹幕，不因缓存总量大而按索引丢弃。
-            for (item in scheduled) {
-                if (now < item.startMs || now >= item.endMs) continue
-                val x =
-                    width -
-                        (width + paint.measureText(item.text)) *
-                            (now - item.startMs).toFloat() / travel
+            imagePaint.alpha = alpha
+            paint.strokeWidth = dp(2).toFloat()
+            // 同一轮排程的时长相同，按结束时间二分定位，拖动进度也能直接跳转。
+            var first = 0
+            var limit = scheduled.size
+            while (first < limit) {
+                val mid = (first + limit) ushr 1
+                if (scheduled[mid].endMs <= now) first = mid + 1 else limit = mid
+            }
+            for (index in first until scheduled.size) {
+                val item = scheduled[index]
+                if (item.startMs > now) break
+                val line = lines.getValue(item.text)
+                val x = width - (width + line.width) * (now - item.startMs).toFloat() / travel
                 val y = baseline + item.lane * lineHeight
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = dp(2).toFloat()
-                paint.color = Color.BLACK
-                paint.alpha = alpha
-                canvas.drawText(item.text, x, y, paint)
-                paint.style = Paint.Style.FILL
-                paint.color = Color.WHITE
-                paint.alpha = alpha
-                canvas.drawText(item.text, x, y, paint)
+                for (part in line.parts) {
+                    val left = x + part.offset
+                    val bitmap = part.bitmap
+                    if (bitmap != null) {
+                        val top = y + imageTop
+                        target.set(left, top, left + lineSize, top + lineSize)
+                        canvas.drawBitmap(bitmap, null, target, imagePaint)
+                    } else {
+                        paint.style = Paint.Style.STROKE
+                        paint.color = Color.BLACK
+                        paint.alpha = alpha
+                        canvas.drawText(part.text, left, y, paint)
+                        paint.style = Paint.Style.FILL
+                        paint.color = Color.WHITE
+                        paint.alpha = alpha
+                        canvas.drawText(part.text, left, y, paint)
+                    }
+                }
             }
             if (running && isAttachedToWindow) postInvalidateOnAnimation()
         }
