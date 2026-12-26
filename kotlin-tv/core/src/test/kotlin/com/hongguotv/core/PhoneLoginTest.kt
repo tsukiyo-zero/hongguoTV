@@ -243,4 +243,31 @@ class PhoneLoginTest {
             assertEquals(1, calls)
         }
     }
+
+    @Test
+    fun diagnosticsDistinguishLocalAndRemoteCooldownWithoutRawData() {
+        val number = PhoneRegions.normalize("852", "5".repeat(8))
+        for (delay in listOf(0, 75)) {
+            val diag = PhoneDiagnostics(number)
+            val login = PhoneLogin(client {
+                200 to """{"message":"error","data":{"error_code":7,"retry_time":$delay,"description":"private","mobile_ticket":"secret"}}"""
+            }, diag)
+            val failure = runCatching { login.send(number.formatted) }.exceptionOrNull()
+            val report = diag.report(failure)
+            assertTrue(report.contains("本步调用 1 次"))
+            assertTrue(report.contains("HTTP 200 · 业务码 7"))
+            assertTrue(report.contains(if (delay == 0) "本地等待 60" else "服务端等待 75"))
+            assertFalse(report.contains(number.digits))
+            assertFalse(report.contains("private"))
+            assertFalse(report.contains("secret"))
+            diag.begin(PhoneDiagnostics.Step.VERIFY)
+            diag.callStarted()
+            repeat(2) { diag.networkRequest() }
+            val retry = diag.report(java.net.SocketTimeoutException("private"))
+            assertTrue(retry.contains("验码 · 超时"))
+            assertTrue(retry.contains("网络请求 2 次"))
+            assertFalse(retry.contains("private"))
+            assertFalse(retry.contains("业务码 7"))
+        }
+    }
 }

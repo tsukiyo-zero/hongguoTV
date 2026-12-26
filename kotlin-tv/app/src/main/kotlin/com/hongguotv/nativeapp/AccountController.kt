@@ -592,6 +592,37 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     ),
                 )
             }
+        val debug = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val diagnosticButton = Button(context).apply {
+            text = "查看脱敏诊断"
+            visibility = android.view.View.GONE
+        }
+        fun showReport(report: String?) {
+            if (report == null) return
+            diagnosticButton.visibility = android.view.View.VISIBLE
+            diagnosticButton.setOnClickListener {
+                // 使用不透明全屏背景，截图时遮住后面的手机号和验证码。
+                val panel = android.app.Dialog(context, android.R.style.Theme_Material_NoActionBar_Fullscreen)
+                val body = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = android.view.Gravity.CENTER
+                    setPadding(px(24), px(16), px(24), px(16))
+                    setBackgroundColor(android.graphics.Color.rgb(16, 26, 41))
+                    addView(TextView(context).apply {
+                        text = report
+                        textSize = 18f
+                        setLineSpacing(px(5).toFloat(), 1f)
+                        setTextColor(android.graphics.Color.WHITE)
+                    })
+                    addView(Button(context).apply {
+                        text = "返回登录"
+                        setOnClickListener { panel.dismiss() }
+                    })
+                }
+                panel.setContentView(android.widget.ScrollView(context).apply { isFillViewport = true; addView(body) })
+                panel.show()
+            }
+        }
         val column =
             LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -599,11 +630,14 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                 addView(mobileRow)
                 addView(row)
                 addView(hint)
+                if (debug) addView(diagnosticButton)
             }
 
         var login: PhoneLogin? = null
         fun clearVerification() {
             login = null
+            diagnosticButton.visibility = android.view.View.GONE
+            diagnosticButton.setOnClickListener(null)
             code.text.clear()
             hint.text = "先获取验证码，再输入短信里的数字"
         }
@@ -678,12 +712,15 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             hint.text = "正在登录…"
             task(
                 {
+                    current.diagnostics?.begin(PhoneDiagnostics.Step.VERIFY)
                     val credentials = current.verify(value)
+                    current.diagnostics?.begin(PhoneDiagnostics.Step.PROFILE)
                     val validated = try {
                         validatePhoneAccount(credentials)
                     } catch (_: Exception) {
                         throw PhoneLogin.Failure("读取账号资料失败，请稍后重试或改用扫码登录")
                     }
+                    current.diagnostics?.begin(PhoneDiagnostics.Step.SAVE)
                     store.save(validated.first)
                     validated
                 },
@@ -692,14 +729,17 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     acceptAccount(next, account)
                 },
                 { failure ->
+                    showReport(current.diagnostics?.report(failure))
                     checking = false
                     mobile.isEnabled = true
                     countryButton.isEnabled = true
                     send.isEnabled = countdown == null
                     dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = true
                     hint.text = "登录失败：${safeError(failure)}"
-                    if (failure is PhoneLogin.Failure && !failure.canRetryCode)
-                        phoneLoginFailure(failure)
+                    if (failure is PhoneLogin.Failure && !failure.canRetryCode) {
+                        login = null
+                        if (!debug) phoneLoginFailure(failure)
+                    }
                 },
             )
         }
@@ -730,7 +770,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             val owner = dialog
             mobile.isEnabled = false
             countryButton.isEnabled = false
-            val fresh = PhoneLogin(phoneHttp)
+            val fresh = PhoneLogin(phoneHttp, if (debug) PhoneDiagnostics(parsed) else null)
             stopCountdown()
             send.isEnabled = false
             send.text = "发送中…"
@@ -741,6 +781,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     if (owner !== dialog || owner?.isShowing != true) return@task
                     mobile.isEnabled = true
                     countryButton.isEnabled = true
+                    showReport(fresh.diagnostics?.report(null))
                     login = fresh
                     hint.text = "验证码已发送至 ${sent.maskedMobile}"
                     startCountdown(sent.retrySeconds)
@@ -751,6 +792,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     countryButton.isEnabled = true
                     send.isEnabled = true
                     send.text = "获取验证码"
+                    showReport(fresh.diagnostics?.report(failure))
                     hint.text = "发码失败：${safeError(failure)}"
                     val delay = (failure as? PhoneLogin.Failure)?.retrySeconds ?: 0
                     if (delay > 0) startCountdown(delay)

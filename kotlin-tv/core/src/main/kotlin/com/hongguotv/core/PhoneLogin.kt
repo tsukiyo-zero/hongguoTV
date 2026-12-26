@@ -9,7 +9,13 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
 /** 每次发送验证码都使用独立的登录状态，验码期间沿用同一次请求的会话。 */
-class PhoneLogin(private val http: OkHttpClient) {
+class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) {
+    private val http = if (diagnostics == null) http else http.newBuilder()
+        .addNetworkInterceptor { chain ->
+            diagnostics.networkRequest()
+            chain.proceed(chain.request())
+        }.build()
+
     var deviceId = ""
     var installId = ""
     var mobile = ""
@@ -144,8 +150,10 @@ class PhoneLogin(private val http: OkHttpClient) {
         // 只用于判断是否已经拿到 sessionid。
         if (payload != null)
             request.post(payload.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+        diagnostics?.callStarted()
         val reply =
             http.newCall(request.build()).execute().use { response ->
+                diagnostics?.response(response.code)
                 response.headers("Set-Cookie").forEach { line ->
                     val pair = line.substringBefore(';')
                     val name = pair.substringBefore('=').trim()
@@ -153,12 +161,10 @@ class PhoneLogin(private val http: OkHttpClient) {
                     if (name.isNotEmpty() && value.isNotEmpty()) cookies[name] = value
                 }
                 val text = cloudResponse(response)
-                runCatching { JSONObject(text) }
-                    .getOrElse {
-                        JSONObject().put("http", response.code).put("raw", text.take(300))
-                    }
+                val parsed = runCatching { JSONObject(text) }.getOrNull()
+                diagnostics?.parsed(parsed)
+                parsed ?: throw Failure("登录服务返回格式异常，请稍后重试")
             }
-        // Never retain authentication responses or verification codes in diagnostics.
         return reply
     }
 

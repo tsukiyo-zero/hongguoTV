@@ -5,6 +5,7 @@ import android.app.Activity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -47,6 +48,54 @@ class PhoneRegionDialogTest {
             assertTrue(reopened.filterIsInstance<Button>().any { it.text.startsWith("+852") })
             assertTrue(reopened.filterIsInstance<EditText>().all { it.text.isEmpty() })
         } finally {
+            account.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun limitedSendOpensSeparateRedactedReport() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val account = AccountController(activity) {}
+        val info = activity.applicationInfo
+        val flags = info.flags
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        try {
+            info.flags = flags or android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE
+            val fake = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+                calls.incrementAndGet()
+                okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200).message("fixture")
+                    .body("""{"message":"error","data":{"error_code":7,"description":"private"}}""".toResponseBody())
+                    .build()
+            }.build()
+            account.javaClass.getDeclaredField("phoneHttp").apply { isAccessible = true }.set(account, fake)
+            account.javaClass.getDeclaredMethod("phone").apply { isAccessible = true }.invoke(account)
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            val inputs = views(dialog.window!!.decorView)
+            val digits = "5".repeat(8)
+            inputs.filterIsInstance<EditText>().first().setText("+852$digits")
+            val send = inputs.filterIsInstance<Button>().first { it.text == "获取验证码" }
+            send.performClick()
+            send.performClick()
+            val worker = account.javaClass.getDeclaredField("worker").apply { isAccessible = true }
+                .get(account) as java.util.concurrent.ExecutorService
+            worker.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(1, calls.get())
+            assertFalse(send.isEnabled)
+            val action = inputs.filterIsInstance<Button>().first { it.text == "查看脱敏诊断" }
+            assertEquals(View.VISIBLE, action.visibility)
+            action.performClick()
+            val panel = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+            val text = views(panel.window!!.decorView).filterIsInstance<TextView>().joinToString { it.text }
+            assertTrue(text.contains("业务码 7"))
+            assertFalse(text.contains(digits))
+            assertFalse(text.contains("private"))
+            panel.dismiss()
+        } finally {
+            info.flags = flags
             account.destroy()
             controller.pause().stop().destroy()
         }
