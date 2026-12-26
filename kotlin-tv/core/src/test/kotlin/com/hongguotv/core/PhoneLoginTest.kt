@@ -205,4 +205,115 @@ class PhoneLoginTest {
             assertTrue(problem.message.orEmpty().contains("11 位"))
         }
     }
+
+    @Test
+    fun officialRegionsAcceptLocalAndCompactInternationalInput() {
+        val codes = "86 852 853 886 60 65 62 95 63 84 855 81 82 971".split(" ")
+        assertEquals(codes, PhoneRegions.all.map { it.code })
+        for (region in PhoneRegions.all) {
+            for (length in region.lengths) {
+                val digits = (if (region.code == "86") "1" else "9") + "0".repeat(length - 1)
+                val local = if (region.trunkZero) "0$digits" else digits
+                val expected = if (region.code == "86") digits else "+${region.code} $digits"
+                assertEquals(expected, PhoneLogin.format(region.code, local))
+                assertEquals(expected, PhoneLogin.parse("+${region.code}$digits"))
+                assertEquals(expected, PhoneLogin.parse("+${region.code}-$local"))
+            }
+            for (length in listOf(region.lengths.first - 1, region.lengths.last + 1)) {
+                assertTrue(runCatching { PhoneLogin.format(region.code, "1".repeat(length)) }.isFailure)
+            }
+        }
+        for (bad in listOf("+44 1234", "+1 555", "+852" + "1".repeat(11), "+65 1234abcd5678")) {
+            assertTrue(runCatching { PhoneLogin.parse(bad) }.isFailure)
+        }
+    }
+
+    @Test
+    fun sendFailureKeepsErrorAndCooldownWithoutRetry() {
+        for ((error, delay) in listOf(7 to 60, 2301 to 0)) {
+            var calls = 0
+            val login = PhoneLogin(client {
+                calls++
+                200 to """{"message":"error","data":{"error_code":$error}}"""
+            })
+            // 大陆号码仍走原 passport 发码通道；境外号码改走国际短信通道。
+            val failure = runCatching { login.send("13800000000") }.exceptionOrNull()
+            assertTrue(failure is PhoneLogin.Failure)
+            assertEquals(error, (failure as PhoneLogin.Failure).errorCode)
+            assertEquals(delay, failure.retrySeconds)
+            assertEquals(1, calls)
+        }
+    }
+
+    @Test
+    fun diagnosticsDistinguishLocalAndRemoteCooldownWithoutRawData() {
+        val number = PhoneRegions.normalize("852", "5".repeat(8))
+        for (delay in listOf(0, 75)) {
+            val diag = PhoneDiagnostics(number)
+            val login = PhoneLogin(client { request ->
+                if (deviceRegister(request)) registered
+                else 200 to """{"message":"error","data":{"error_code":7,"retry_time":$delay,"description":"private","mobile_ticket":"secret"}}"""
+            }, diag)
+            val failure = runCatching { login.send(number.formatted) }.exceptionOrNull()
+            assertTrue(failure is PhoneLogin.Failure && failure.errorCode == 7)
+            val report = diag.report(failure)
+            assertTrue(report.contains("本步调用 1 次"))
+            assertTrue(report.contains("+852 · 本地号码 8 位"))
+            assertTrue(report.contains("HTTP 200 · 业务码 7"))
+            assertTrue(report.contains(if (delay == 0) "本地等待 60" else "服务端等待 75"))
+            assertFalse(report.contains(number.digits))
+            assertFalse(report.contains("private"))
+            assertFalse(report.contains("secret"))
+            diag.begin(PhoneDiagnostics.Step.VERIFY)
+            diag.callStarted()
+            repeat(2) { diag.networkRequest() }
+            val retry = diag.report(java.net.SocketTimeoutException("private"))
+            assertTrue(retry.contains("验码 · 超时"))
+            assertTrue(retry.contains("网络请求 2 次"))
+            assertFalse(retry.contains("private"))
+            assertFalse(retry.contains("业务码 7"))
+        }
+    }
+
+    @Test
+    fun internationalNumberUsesDedicatedChannelAndCompletesLogin() {
+        val seen = mutableListOf<Pair<String, String>>()
+        val http = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                seen += request.url.host to request.url.encodedPath
+                val (code, body) = when {
+                    deviceRegister(request) -> registered
+                    request.url.host == "api5-normal-lq.fqnovel.com" &&
+                        request.url.encodedPath.endsWith("/send_code/v1/") ->
+                        200 to """{"message":"success","data":{"mobile":"+852******67","retry_time":60}}"""
+                    request.url.host == "api5-normal-lq.fqnovel.com" &&
+                        request.url.encodedPath.endsWith("/sms_login/") ->
+                        200 to """{"message":"success","data":{"user_id":"1"}}"""
+                    else -> error("unexpected request ${request.url}")
+                }
+                Response.Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("fixture")
+                    .apply {
+                        if (request.url.encodedPath.endsWith("/sms_login/")) {
+                            addHeader("Set-Cookie", "sessionid=fixture; Path=/")
+                        }
+                    }
+                    .body(body.toResponseBody())
+                    .build()
+            }
+            .build()
+        val login = PhoneLogin(http)
+        val sent = login.send("+852 61234567")
+        assertEquals("+852******67", sent.maskedMobile)
+        assertEquals("333", login.deviceId)
+        assertTrue(seen.any { it.first == "api5-normal-lq.fqnovel.com" && it.second.endsWith("/send_code/v1/") })
+        val credentials = login.verify("1234")
+        assertEquals("sessionid=fixture", credentials.cookie)
+        assertEquals("444", credentials.installId)
+        assertTrue(seen.any { it.first == "api5-normal-lq.fqnovel.com" && it.second.endsWith("/sms_login/") })
+    }
 }
