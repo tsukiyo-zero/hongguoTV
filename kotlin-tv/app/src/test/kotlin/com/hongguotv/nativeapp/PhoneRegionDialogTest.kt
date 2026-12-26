@@ -91,6 +91,7 @@ class PhoneRegionDialogTest {
             val panel = org.robolectric.shadows.ShadowDialog.getLatestDialog()
             val text = views(panel.window!!.decorView).filterIsInstance<TextView>().joinToString { it.text }
             assertTrue(text.contains("业务码 7"))
+            assertTrue(text.contains("+852 · 本地号码 8 位"))
             assertFalse(text.contains(digits))
             assertFalse(text.contains("private"))
             panel.dismiss()

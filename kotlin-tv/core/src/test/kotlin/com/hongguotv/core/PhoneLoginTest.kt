@@ -249,12 +249,15 @@ class PhoneLoginTest {
         val number = PhoneRegions.normalize("852", "5".repeat(8))
         for (delay in listOf(0, 75)) {
             val diag = PhoneDiagnostics(number)
-            val login = PhoneLogin(client {
+            val login = PhoneLogin(client { request ->
+                assertTrue(request.url.queryParameter("mobile") == number.formatted)
                 200 to """{"message":"error","data":{"error_code":7,"retry_time":$delay,"description":"private","mobile_ticket":"secret"}}"""
             }, diag)
             val failure = runCatching { login.send(number.formatted) }.exceptionOrNull()
+            assertTrue(failure is PhoneLogin.Failure && failure.errorCode == 7)
             val report = diag.report(failure)
             assertTrue(report.contains("本步调用 1 次"))
+            assertTrue(report.contains("+852 · 本地号码 8 位"))
             assertTrue(report.contains("HTTP 200 · 业务码 7"))
             assertTrue(report.contains(if (delay == 0) "本地等待 60" else "服务端等待 75"))
             assertFalse(report.contains(number.digits))

@@ -11,7 +11,7 @@ class PhoneDiagnostics(number: PhoneRegions.Number) {
     }
 
     private val area = PhoneRegions.all.single { it == number.region }.code
-    private val length = number.digits.length
+    private val digitCount = number.digits.length
     private var step = Step.SEND
     private var calls = 0
     private val exchanges = AtomicInteger()
@@ -70,7 +70,7 @@ class PhoneDiagnostics(number: PhoneRegions.Number) {
             else -> "未完成"
         }
         return buildString {
-            append("短信诊断 D1 · +$area · 本地号码 $length 位\n")
+            append("短信诊断 D2 · +$area · 本地号码 $digitCount 位\n")
             append("${step.label} · $result · ${(System.nanoTime() - started) / 1000000} ms")
             if (step == Step.SEND || step == Step.VERIFY) {
                 append("\n本步调用 $calls 次 · 网络请求 ${exchanges.get()} 次")
