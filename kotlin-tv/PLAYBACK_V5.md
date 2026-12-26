@@ -33,3 +33,20 @@
 - 计数块改为 `305 / 4 / 694367 / 1621072674`，wire field 21 由 312 改为 **369**（7.4.7.32 客户端实际请求值）。
 
 保留原有 v5 签名器与 `video_model/v1` 为主形态，其余形态继续兜底。本地实测两季目标集均返回 `720P / bytevc1`，真实首帧仍需用户实机验收。参考实现为 GPL-3.0-only。
+
+
+## 2026-12-26 清晰度档位排查
+
+《血族小始祖》第 3 集实测：
+
+- `POST /novel/player/video_model/v1/` 单集形态只返回一档 `720p / bytevc1`，元数据 `bitrate=363730`、`size=11965913`，按时长 260.8 秒折算总码率约 367 kbps；
+- 同一集用 `preload` 或 `video_tab` 形态返回完整五档：360P 223 kbps、480P 309 kbps、540P 326 kbps、720P 364 kbps、1080P 663 kbps（均为原接口元数据标称值，码率单位 bps）；
+- 调整 `device_level`（1–5）、`source`（0/1/2/3/4/9）、`video_platform`（1024/3）与 `need_all_video_definition` 均不能改变单集形态只返回一档的结果。
+
+因此问题不是电视端分辨率误报，而是选用了只给 720P 的单集形态，且该档本身码率偏低。`PlaybackShapeMemory` 默认优先尝试 `preload` / `video_tab` 的完整阶梯形态，除[短期冷却](README.md#画质诊断)外，其他历史偏好不会压过它们；`video_model/v1` 保留为兜底。模拟旧偏好后实测返回五档，`stream(ep, 1080)` 选中 1080P。
+
+### 1080P 源实际码率复核（同日）
+
+用 `ffprobe` 读取该集 1080P 原始媒体：HEVC Main、1920×1080、30 fps，视频流实际平均码率 592,362 bps，音频 AAC-LC 64,047 bps，总码率约 666 kbps（文件 21,723,241 字节、时长 260.806 秒）。Media3 诊断显示的 0.59 Mbps 与视频流一致，不是客户端降码率。
+
+同时验证了 `fallback_api` 原始请求及附加 `codec_type=0/1/2`、`force_codec=h264` 都只返回同一组 5 档 HEVC（360P–1080P，文件大小与码率完全相同）；`video_tab` 更换 `device_level`、`source`、`video_platform` 也没有更高码率档位。就本次样本而言，1080P 的约 592 kbps 已是平台给出的最高档，后续观感差异只能来自播放器/模拟器渲染与平台源本身的压缩水平。

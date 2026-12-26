@@ -124,6 +124,10 @@ data class Rendition(
  * decoders at 1920x1088 with width/height checked independently, rejecting portrait sizes.
  */
 class StreamLadder(val renditions: List<Rendition>) {
+    // 采集画质诊断时填充已过滤的档位数字，不持有原始响应，也不参与选流。
+    var excludedBytevc2: List<Int> = emptyList()
+        internal set
+
     // Ascending order: a greater element is the better tier (higher quality, h264 over others).
     // maxWithOrNull picks the best tier; minWithOrNull yields the closest-below fallback.
     private val better =
@@ -996,7 +1000,10 @@ constructor(
 
     /** 使用已实测的新签名协议；前台八秒、后台两秒，后台不得触发设备注册。 */
     @JvmOverloads
-    fun streamLadder(id: String, metadataAhead: List<String> = emptyList(), speculative: Boolean = false): StreamLadder {
+    fun streamLadder(
+        id: String, metadataAhead: List<String> = emptyList(), speculative: Boolean = false,
+        collectQuality: Boolean = false,
+    ): StreamLadder {
         require(id.matches(VidFormat.PATTERN))
         require(metadataAhead.size <= 2 && metadataAhead.all { it.matches(VidFormat.PATTERN) })
         RequestScope.ensureActive()
@@ -1008,7 +1015,7 @@ constructor(
         return RequestScope.withDeadline(deadline) {
             if (handoff != null) {
                 try {
-                    return@withDeadline parsePlaybackEntry(handoff)
+                    return@withDeadline parsePlaybackEntry(handoff, collectQuality = collectQuality)
                 } catch (_: IOException) {
                     RequestScope.ensureActive()
                 }
@@ -1115,9 +1122,13 @@ constructor(
                                                 segment = shape.path.segment,
                                             )
                                 }
-                            val ladder = parsePlaybackEntry(model, client)
+                            val ladder = parsePlaybackEntry(model, client, collectQuality)
                             RequestScope.ensureActive()
-                            PlaybackShapeMemory.success(shape)
+                            PlaybackShapeMemory.success(
+                                shape,
+                                missedBoth = !speculative && index >= PlaybackShape.fullLadder.size &&
+                                    shapes.take(index).containsAll(PlaybackShape.fullLadder),
+                            )
                             return model to ladder
                         } catch (error: IOException) {
                             RequestScope.ensureActive()
@@ -1347,7 +1358,9 @@ constructor(
     }
 
     /** 新旧传输共用解析和解密，避免更换接口时放宽电视编码及内容密钥校验。 */
-    private fun parsePlaybackEntry(entry: JSONObject, client: OkHttpClient = http): StreamLadder {
+    private fun parsePlaybackEntry(
+        entry: JSONObject, client: OkHttpClient = http, collectQuality: Boolean = false,
+    ): StreamLadder {
         val model = entry.optJSONObject("video_model")
             ?: runCatching { JSONObject(entry.str("video_model")) }.getOrNull()
             ?: throw IOException("播放信息格式异常")
@@ -1391,7 +1404,22 @@ constructor(
                     }
                     .getOrNull()
             }
-        if (inline.isNotEmpty()) return StreamLadder(inline)
+        // 只看本次响应里的元数据，不额外查询片源。
+        val excluded = if (collectQuality) mutableListOf<Int>() else null
+        fun recordExcluded(meta: JSONObject, field: String) {
+            if (meta.str("codec_type").lowercase() in setOf("bytevc2", "bvc2")) {
+                val value = meta.str(field).ifBlank {
+                    val w = dimension(meta, "vwidth", "width") ?: Int.MAX_VALUE
+                    val h = dimension(meta, "vheight", "height") ?: Int.MAX_VALUE
+                    minOf(w, h).takeIf { it != Int.MAX_VALUE }?.toString().orEmpty()
+                }
+                excluded?.add(qualityNumber(value))
+            }
+        }
+        if (excluded != null) inlineRows.forEach { row ->
+            row.optJSONObject("video_meta")?.let { recordExcluded(it, "definition") }
+        }
+        if (inline.isNotEmpty()) return StreamLadder(inline).apply { excludedBytevc2 = excluded.orEmpty() }
         val raw = model.opt("fallback_api") ?: run {
             // 非空 video_list 解析后没有任何可用档位（典型为全档 bytevc2）：属于确定性不可播。
             if (inlineRows.isNotEmpty()) throw NoPlayableQualityException()
@@ -1412,6 +1440,7 @@ constructor(
                 ?: throw IOException("没有播放资源")
         var videoList = info.optJSONObject("video_list") ?: throw IOException("没有可用清晰度")
         val offered = videoList.keys().asSequence().mapNotNull(videoList::optJSONObject).toList()
+        if (excluded != null) offered.forEach { recordExcluded(it, "quality_desc") }
         if (offered.isNotEmpty() && offered.all {
                 it.str("main_url").isNotBlank() &&
                     it.str("codec_type").lowercase() in setOf("bytevc2", "bvc2")
@@ -1478,7 +1507,7 @@ constructor(
             if (videoList.length() > 0) throw NoPlayableQualityException()
             throw IOException("没有电视可播放的清晰度，请稍后再试或选择其他剧集")
         }
-        return StreamLadder(renditions)
+        return StreamLadder(renditions).apply { excludedBytevc2 = excluded.orEmpty() }
     }
 
     private fun readPlaybackFallback(url: String, client: OkHttpClient): JSONObject? {
