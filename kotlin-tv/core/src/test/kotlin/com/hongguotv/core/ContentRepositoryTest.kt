@@ -952,6 +952,22 @@ class ContentRepositoryTest {
         }
 
     @Test
+    fun diagnosticTiersDoNotChangePlaybackOrder() {
+        fun ladder(debug: Boolean) = streamRepository(
+            Triple(1080, "bytevc2", "https://example.com/excluded"),
+            Triple(720, "bytevc1", "https://example.com/video"),
+            Triple(480, "h264", "https://example.com/small"),
+        ).streamLadder("123", collectQuality = debug)
+        val plain = ladder(false)
+        val debug = ladder(true)
+        assertTrue(plain.excludedBytevc2.isEmpty())
+        assertEquals(listOf(1080), debug.excludedBytevc2)
+        for (limit in listOf(480, 720, 1080)) {
+            assertEquals(plain.playbackOrder(limit).map { it.url }, debug.playbackOrder(limit).map { it.url })
+        }
+    }
+
+    @Test
     fun incompatibleByteVc2DoesNotBecomeAudioOnlyPlayback() {
         val repo =
             streamRepository(

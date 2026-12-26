@@ -5733,7 +5733,7 @@ class MainActivity : Activity() {
                             "伴机代解码 ${if (relayStore.enabled) "开" else "关"}",
                             "从头播放",
                             "重置设备能力记录",
-                        ),
+                        ) + if (BuildConfig.DEBUG) listOf("画质诊断 Q1") else emptyList(),
                         more,
                         { choice ->
                             main.post {
@@ -5773,6 +5773,17 @@ class MainActivity : Activity() {
                                         7 -> {
                                             seekTo(0)
                                             hidePanel()
+                                        }
+                                        9 -> if (BuildConfig.DEBUG) {
+                                            val relay = relayCurrentHlsUrl.isNotBlank() || quality.startsWith("伴机转码")
+                                            tvTools.showQualityReport(
+                                                QualityDiagnostics.snapshot(
+                                                    player, if (relay) null else video, if (relay) null else currentTrack,
+                                                    episodeIndex + 1, library.maxQuality, quality, library.frameMode.label,
+                                                    DecoderMode.describe(activeDecoder, DecoderMode.read(decoderPrefs)),
+                                                    resources.displayMetrics, relay,
+                                                ), more,
+                                            )
                                         }
                                         8 -> {
                                             val count = CodecCapabilities.learnedCount()

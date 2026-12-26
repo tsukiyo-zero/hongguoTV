@@ -147,15 +147,17 @@ internal fun openStream(
     speculative: Boolean = false,
     supportsTrack: (VideoTracks.Track?) -> Boolean,
 ): OpenedStream? {
-    val ladder = repository.streamLadder(id, metadataAhead, speculative)
+    val ladder = repository.streamLadder(id, metadataAhead, speculative, collectQuality = BuildConfig.DEBUG)
     fun tryOrder(order: List<Rendition>, trackCheck: (VideoTracks.Track?) -> Boolean): OpenedStream? {
         for (rendition in order) {
             val video = RemoteVideo(http, rendition.toStreamInfo())
             try {
                 video.prepare(initialBytes)
                 val track = video.trackInfo()
-                if (trackCheck(track))
+                if (trackCheck(track)) {
+                    if (BuildConfig.DEBUG) QualityDiagnostics.remember(video, ladder, rendition)
                     return OpenedStream(video, rendition, ladder.renditions, track)
+                }
                 Log.i(
                     "HongguoTV",
                     "Skipped ${rendition.quality}P ${rendition.codec}: coded ${track?.width}x${track?.height} beyond decoder capability",

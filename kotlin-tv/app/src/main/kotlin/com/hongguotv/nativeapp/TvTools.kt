@@ -79,6 +79,37 @@ class TvTools(private val activity: Activity) {
         worker.shutdownNow()
     }
 
+    internal fun showQualityReport(report: QualityDiagnostics.Report, anchor: View) {
+        val body = column()
+        body.setBackgroundColor(Color.rgb(16, 26, 41))
+        body.addView(label("画质诊断 Q1   ·   打开时快照", 20f).apply {
+            setTextColor(TvStyle.text)
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        })
+        val columns = LinearLayout(activity)
+        fun section(title: String, value: String) {
+            val box = column().apply {
+                addView(label(title, 16f).apply { setTextColor(TvStyle.accent) })
+                addView(label(value, 15f).apply {
+                    setTextColor(TvStyle.text)
+                    setLineSpacing(dp(5).toFloat(), 1f)
+                })
+            }
+            columns.addView(box, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        section("实际视频轨道", report.playback)
+        section("片源与选档", report.sources)
+        val scroll = ScrollView(activity).apply { addView(columns); isFocusable = true }
+        body.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        body.addView(label("上下滚动  ·  返回键关闭  ·  候选档位未逐个验证解码能力", 13f))
+        val panel = AlertDialog.Builder(activity).setView(body).create()
+        open(panel, anchor)
+        val metrics = activity.resources.displayMetrics
+        panel.window?.setLayout(minOf(dp(920), (metrics.widthPixels * .94).toInt()),
+            (metrics.heightPixels * .88).toInt())
+        scroll.requestFocus()
+    }
+
     fun info(title: String, message: String, anchor: View?) =
         open(
             AlertDialog.Builder(activity)
