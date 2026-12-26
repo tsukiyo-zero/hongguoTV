@@ -413,7 +413,6 @@ class ContentRepositoryTest {
     @Test
     fun unusablePreloadFallsThroughToAPlayableModel() {
         val preload = PlaybackShape(PlaybackPath.POST_PRELOAD, PlaybackSigner.V5)
-        val current = PlaybackShape(PlaybackPath.POST_VIDEO_MODEL, PlaybackSigner.V5)
         val previous = PlaybackShapeMemory.current()
         PlaybackShapeMemory.restore(preload)
         val requests = mutableListOf<String>()
@@ -435,8 +434,39 @@ class ContentRepositoryTest {
     }
 
     @Test
+    fun repeatedFallbackSkipsFailedRoutesThenRecoversImmediately() {
+        val previous = PlaybackShapeMemory.current()
+        PlaybackShapeMemory.restore(null)
+        try {
+            val paths = mutableListOf<String>()
+            val hd = PlaybackShape.fullLadder.map { it.path.segment }
+            val single = PlaybackPath.POST_VIDEO_MODEL.segment.trimEnd('/')
+            var recovered = false
+            val target = JSONObject(inlinePlaybackFixture()).put("code", 0).toString()
+            val repo = repository(interceptVideoTab = false) { request ->
+                val path = request.url.encodedPath.trim('/')
+                paths += path
+                if ((path == single) != recovered) target else throw java.io.IOException("模拟线路不可用")
+            }
+            fun checkRequests(expected: List<String>, speculative: Boolean = false) {
+                paths.clear()
+                assertEquals(1, repo.streamLadder("123", speculative = speculative).renditions.size)
+                assertEquals(expected, paths)
+            }
+            checkRequests(hd + single)
+            checkRequests(hd + single, speculative = true)
+            checkRequests(hd + single)
+            checkRequests(listOf(single))
+            recovered = true
+            checkRequests(listOf(single, hd.first()))
+            checkRequests(listOf(hd.first()))
+        } finally {
+            PlaybackShapeMemory.restore(previous)
+        }
+    }
+
+    @Test
     fun legacyShapesRejectOtherwisePlayableModelsForAnotherEpisode() {
-        val current = PlaybackShape(PlaybackPath.POST_PRELOAD, PlaybackSigner.V5)
         val previous = PlaybackShapeMemory.current()
         try {
             for (path in listOf(PlaybackPath.GET_VIDEO_TAB, PlaybackPath.POST_VIDEO_MODEL)) {
@@ -446,12 +476,12 @@ class ContentRepositoryTest {
                 val target = JSONObject(inlinePlaybackFixture()).put("code", 0).toString()
                 val repo = repository(interceptVideoTab = false) { request ->
                     requests += request.url.encodedPath
-                    if (requests.size == 1) other else target
+                    if (requests.size <= 3) other else target
                 }
                 assertEquals("https://example.com/video", repo.streamLadder("123").renditions.single().url)
-                assertTrue(requests.first().startsWith("/${path.segment}"))
-                assertEquals(2, requests.size)
-                assertEquals(current, PlaybackShapeMemory.current())
+                assertTrue(requests[2].startsWith("/${path.segment}"))
+                assertEquals(4, requests.size)
+                assertEquals(PlaybackShape(PlaybackPath.POST_VIDEO_MODEL, PlaybackSigner.V5), PlaybackShapeMemory.current())
             }
         } finally {
             PlaybackShapeMemory.restore(previous)

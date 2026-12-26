@@ -47,9 +47,32 @@ class PlaybackShapesTest {
     }
 
     @Test
-    fun preferredShapeMovesToFront() {
-        PlaybackShapeMemory.restore(v1Argus)
-        assertEquals(v1Argus, PlaybackShapeMemory.order().first())
+    fun preferenceOnlyMovesWithinItsGroup() {
+        for (shape in PlaybackShape.all) {
+            PlaybackShapeMemory.restore(shape)
+            val order = PlaybackShapeMemory.order()
+            assertEquals(PlaybackShape.fullLadder.toSet(), order.take(2).toSet())
+            assertEquals(shape, order[if (shape in PlaybackShape.fullLadder) 0 else 2])
+            assertEquals(PlaybackShape.all.toSet(), order.toSet())
+            assertEquals(PlaybackShape.all.size, order.size)
+        }
+    }
+
+    @Test
+    fun cooldownDoesNotExtendOnFallbackHitsAndHdSuccessResetsIt() {
+        PlaybackShapeMemory.restore(null)
+        PlaybackShapeMemory.success(playerV5, true, 0L)
+        assertEquals(PlaybackShape.fullLadder, PlaybackShapeMemory.order(1L).take(2))
+        PlaybackShapeMemory.success(playerV5, true, 2L)
+        PlaybackShapeMemory.success(playerV5, now = 20_000_000_000L)
+        assertEquals(listOf(playerV5) + PlaybackShape.fullLadder, PlaybackShapeMemory.order(30_000_000_001L).take(3))
+        assertEquals(PlaybackShape.fullLadder, PlaybackShapeMemory.order(30_000_000_002L).take(2))
+        PlaybackShapeMemory.success(playerV5, true, 31_000_000_000L)
+        PlaybackShapeMemory.success(playerV5, true, 32_000_000_000L)
+        PlaybackShapeMemory.success(getV5, now = 33_000_000_000L)
+        assertEquals(getV5, PlaybackShapeMemory.order(34_000_000_000L).first())
+        PlaybackShapeMemory.success(playerV5, true, 35_000_000_000L)
+        assertEquals(PlaybackShape.fullLadder, PlaybackShapeMemory.order(36_000_000_000L).take(2))
     }
 
     @Test

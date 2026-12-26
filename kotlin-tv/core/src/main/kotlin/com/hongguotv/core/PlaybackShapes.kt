@@ -73,7 +73,7 @@ data class PlaybackShape(val path: PlaybackPath, val signer: PlaybackSigner) {
 /**
  * 记住最近一次成功的形态：进程内生效，[onChange] 由 app 层接到偏好存储上。
  *
- * 顺序规则：优先上次成功的形态，其余按 [PlaybackShape.all] 兜底；
+ * 顺序规则：完整档位优先，历史偏好仅在同组内优先，短期冷却除外；
  * 首选形态连续失败两次即清空，避免平台长期关掉某条组合时每次都白试。
  */
 object PlaybackShapeMemory {
@@ -85,30 +85,52 @@ object PlaybackShapeMemory {
 
     fun current(): PlaybackShape? = preferred
 
+    @Synchronized
     fun restore(shape: PlaybackShape?) {
         preferred = shape
         failures.clear()
+        lastMiss = null
+        coolingSince = null
     }
 
-    private val limitedSingle = PlaybackShape(PlaybackPath.POST_VIDEO_MODEL, PlaybackSigner.V5)
+    private const val WINDOW_NS = 30_000_000_000L
+    private var lastMiss: Long? = null
+    private var coolingSince: Long? = null
 
-    fun order(): List<PlaybackShape> =
-        buildList {
-            // 先尝试能返回完整档位的形态；历史上记住的单集 video-model 只给 720P，必须让位。
-            val first = preferred
-            if (first != null && first != limitedSingle) add(first)
+    @Synchronized
+    fun order(now: Long = System.nanoTime()): List<PlaybackShape> {
+        val first = preferred
+        val cooling = coolingSince?.let { now - it < WINDOW_NS } == true
+        return buildList {
+            // 冷却只提前一条已验证的兜底；它失效时立即尝试完整档位。
+            if (first != null && (first in PlaybackShape.fullLadder || cooling)) add(first)
             PlaybackShape.fullLadder.filterTo(this) { it !in this }
             if (first != null && first !in this) add(first)
             PlaybackShape.all.filterTo(this) { it !in this }
         }
+    }
 
-    fun success(shape: PlaybackShape) {
+    @Synchronized
+    fun success(shape: PlaybackShape, missedBoth: Boolean = false, now: Long = System.nanoTime()) {
+        if (shape in PlaybackShape.fullLadder) {
+            lastMiss = null
+            coolingSince = null
+        } else if (missedBoth) {
+            // 仅统计两条高清请求均失败且兜底成功的轮次；冷却命中不续期。
+            if (lastMiss?.let { now - it < WINDOW_NS } == true) {
+                coolingSince = now
+                lastMiss = null
+            } else {
+                lastMiss = now
+            }
+        }
         failures.clear()
         if (preferred == shape) return
         preferred = shape
         onChange?.invoke(shape)
     }
 
+    @Synchronized
     fun failure(shape: PlaybackShape) {
         val count = (failures[shape] ?: 0) + 1
         failures[shape] = count

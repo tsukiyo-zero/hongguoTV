@@ -43,7 +43,7 @@
 - 同一集用 `preload` 或 `video_tab` 形态返回完整五档：360P 223 kbps、480P 309 kbps、540P 326 kbps、720P 364 kbps、1080P 663 kbps（均为原接口元数据标称值，码率单位 bps）；
 - 调整 `device_level`（1–5）、`source`（0/1/2/3/4/9）、`video_platform`（1024/3）与 `need_all_video_definition` 均不能改变单集形态只返回一档的结果。
 
-因此问题不是电视端分辨率误报，而是选用了只给 720P 的单集形态，且该档本身码率偏低。`PlaybackShapeMemory` 现在始终优先尝试 `preload` / `video_tab` 的完整阶梯形态，历史记住的 `video-model-v5` 也不再压过它们；`video_model/v1` 保留为兜底。模拟旧偏好后实测返回五档，`stream(ep, 1080)` 选中 1080P。
+因此问题不是电视端分辨率误报，而是选用了只给 720P 的单集形态，且该档本身码率偏低。`PlaybackShapeMemory` 默认优先尝试 `preload` / `video_tab` 的完整阶梯形态，除[短期冷却](README.md#画质诊断)外，其他历史偏好不会压过它们；`video_model/v1` 保留为兜底。模拟旧偏好后实测返回五档，`stream(ep, 1080)` 选中 1080P。
 
 ### 1080P 源实际码率复核（同日）
 

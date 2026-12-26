@@ -1124,7 +1124,11 @@ constructor(
                                 }
                             val ladder = parsePlaybackEntry(model, client, collectQuality)
                             RequestScope.ensureActive()
-                            PlaybackShapeMemory.success(shape)
+                            PlaybackShapeMemory.success(
+                                shape,
+                                missedBoth = !speculative && index >= PlaybackShape.fullLadder.size &&
+                                    shapes.take(index).containsAll(PlaybackShape.fullLadder),
+                            )
                             return model to ladder
                         } catch (error: IOException) {
                             RequestScope.ensureActive()
