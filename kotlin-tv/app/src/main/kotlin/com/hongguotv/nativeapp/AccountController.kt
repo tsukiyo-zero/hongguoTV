@@ -531,15 +531,17 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         val density = context.resources.displayMetrics.density
         fun px(value: Int) = (value * density).toInt()
 
-        var country = "86"
+        val prefs = context.getSharedPreferences("phone_login", Context.MODE_PRIVATE)
+        var region = countryCodes.firstOrNull { it.code == prefs.getString("region", "86") }
+            ?: countryCodes.first()
         val countryButton =
             Button(context).apply {
-                text = "+86 ▾"
+                text = "+${region.code} ▾"
                 isAllCaps = false
             }
         val mobile =
             EditText(context).apply {
-                hint = "手机号（大陆 11 位，境外不填前导 0）"
+                hint = "${region.name}手机号（${region.lengthHint}）"
                 inputType = InputType.TYPE_CLASS_PHONE
                 isSingleLine = true
             }
@@ -600,6 +602,23 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             }
 
         var login: PhoneLogin? = null
+        fun clearVerification() {
+            login = null
+            code.text.clear()
+            hint.text = "先获取验证码，再输入短信里的数字"
+        }
+        mobile.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) = clearVerification()
+        })
+        fun selectRegion(next: PhoneRegions.Region) {
+            region = next
+            prefs.edit().putString("region", next.code).apply()
+            countryButton.text = "+${next.code} ▾"
+            mobile.hint = "${next.name}手机号（${next.lengthHint}）"
+        }
+        var checking = false
         var countdown: Runnable? = null
         fun stopCountdown() {
             countdown?.let(main::removeCallbacks)
@@ -612,7 +631,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                 object : Runnable {
                     override fun run() {
                         if (dialog?.isShowing != true) return
-                        send.isEnabled = left <= 0
+                        send.isEnabled = left <= 0 && !checking
+                        if (left <= 0) countdown = null
                         send.text = if (left > 0) "${left}s 后重发" else "获取验证码"
                         if (left > 0) {
                             left--
@@ -639,6 +659,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                 .also { it.show() }
 
         dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            if (busy) return@setOnClickListener
             val current = login
             val value = code.text.toString().trim()
             if (current == null) {
@@ -650,16 +671,33 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                 return@setOnClickListener
             }
             dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = false
+            checking = true
+            mobile.isEnabled = false
+            countryButton.isEnabled = false
+            send.isEnabled = false
             hint.text = "正在登录…"
             task(
-                { validatePhoneAccount(current.verify(value)).also { store.save(it.first) } },
+                {
+                    val credentials = current.verify(value)
+                    val validated = try {
+                        validatePhoneAccount(credentials)
+                    } catch (_: Exception) {
+                        throw PhoneLogin.Failure("读取账号资料失败，请稍后重试或改用扫码登录")
+                    }
+                    store.save(validated.first)
+                    validated
+                },
                 { (next, account) ->
                     dialog?.dismiss()
                     acceptAccount(next, account)
                 },
                 { failure ->
+                    checking = false
+                    mobile.isEnabled = true
+                    countryButton.isEnabled = true
+                    send.isEnabled = countdown == null
                     dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = true
-                    hint.text = safeError(failure)
+                    hint.text = "登录失败：${safeError(failure)}"
                     if (failure is PhoneLogin.Failure && !failure.canRetryCode)
                         phoneLoginFailure(failure)
                 },
@@ -667,24 +705,31 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         }
 
         countryButton.setOnClickListener {
-            pickCountryCode(context, country) { picked ->
-                country = picked
-                countryButton.text = "+$picked ▾"
+            pickCountryCode(context, region.code) { picked ->
+                if (picked != region.code) {
+                    selectRegion(countryCodes.first { it.code == picked })
+                    mobile.text.clear()
+                    clearVerification()
+                }
             }
         }
 
         send.setOnClickListener {
+            if (busy || countdown != null) return@setOnClickListener
             val typed = mobile.text.toString().trim()
-            val number =
-                runCatching {
-                        // 直接粘贴完整国际号码时按 +区号 解析，否则用下拉选中的区号拼接。
-                        if (typed.startsWith("+")) PhoneLogin.parse(typed)
-                        else PhoneLogin.format(country, typed)
-                    }
-                    .getOrElse {
-                        hint.text = safeError(it)
-                        return@setOnClickListener
-                    }
+            val parsed = try {
+                PhoneRegions.normalize(region.code, typed)
+            } catch (error: IllegalArgumentException) {
+                hint.text = safeError(error)
+                return@setOnClickListener
+            }
+            selectRegion(parsed.region)
+            if (typed.startsWith("+")) mobile.setText(parsed.digits)
+            clearVerification()
+            val number = parsed.formatted
+            val owner = dialog
+            mobile.isEnabled = false
+            countryButton.isEnabled = false
             val fresh = PhoneLogin(phoneHttp)
             stopCountdown()
             send.isEnabled = false
@@ -693,84 +738,28 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             task(
                 { fresh.send(number) },
                 { sent ->
+                    if (owner !== dialog || owner?.isShowing != true) return@task
+                    mobile.isEnabled = true
+                    countryButton.isEnabled = true
                     login = fresh
                     hint.text = "验证码已发送至 ${sent.maskedMobile}"
                     startCountdown(sent.retrySeconds)
                 },
                 { failure ->
+                    if (owner !== dialog || owner?.isShowing != true) return@task
+                    mobile.isEnabled = true
+                    countryButton.isEnabled = true
                     send.isEnabled = true
                     send.text = "获取验证码"
-                    hint.text = safeError(failure)
+                    hint.text = "发码失败：${safeError(failure)}"
+                    val delay = (failure as? PhoneLogin.Failure)?.retrySeconds ?: 0
+                    if (delay > 0) startCountdown(delay)
                 },
             )
         }
     }
 
-    private data class CountryCode(val code: String, val name: String)
-
-    /** 常用国家/地区区号；电视上先选再输号码，避免记格式。 */
-    private val countryCodes =
-        listOf(
-            CountryCode("86", "中国大陆"),
-            CountryCode("852", "中国香港"),
-            CountryCode("853", "中国澳门"),
-            CountryCode("886", "中国台湾"),
-            CountryCode("65", "新加坡"),
-            CountryCode("60", "马来西亚"),
-            CountryCode("62", "印度尼西亚"),
-            CountryCode("63", "菲律宾"),
-            CountryCode("66", "泰国"),
-            CountryCode("84", "越南"),
-            CountryCode("855", "柬埔寨"),
-            CountryCode("856", "老挝"),
-            CountryCode("95", "缅甸"),
-            CountryCode("81", "日本"),
-            CountryCode("82", "韩国"),
-            CountryCode("850", "朝鲜"),
-            CountryCode("91", "印度"),
-            CountryCode("92", "巴基斯坦"),
-            CountryCode("880", "孟加拉国"),
-            CountryCode("94", "斯里兰卡"),
-            CountryCode("977", "尼泊尔"),
-            CountryCode("1", "美国 / 加拿大"),
-            CountryCode("52", "墨西哥"),
-            CountryCode("55", "巴西"),
-            CountryCode("54", "阿根廷"),
-            CountryCode("56", "智利"),
-            CountryCode("57", "哥伦比亚"),
-            CountryCode("51", "秘鲁"),
-            CountryCode("44", "英国"),
-            CountryCode("33", "法国"),
-            CountryCode("49", "德国"),
-            CountryCode("39", "意大利"),
-            CountryCode("34", "西班牙"),
-            CountryCode("31", "荷兰"),
-            CountryCode("32", "比利时"),
-            CountryCode("41", "瑞士"),
-            CountryCode("43", "奥地利"),
-            CountryCode("46", "瑞典"),
-            CountryCode("47", "挪威"),
-            CountryCode("45", "丹麦"),
-            CountryCode("358", "芬兰"),
-            CountryCode("48", "波兰"),
-            CountryCode("420", "捷克"),
-            CountryCode("36", "匈牙利"),
-            CountryCode("30", "希腊"),
-            CountryCode("351", "葡萄牙"),
-            CountryCode("353", "爱尔兰"),
-            CountryCode("7", "俄罗斯 / 哈萨克斯坦"),
-            CountryCode("380", "乌克兰"),
-            CountryCode("90", "土耳其"),
-            CountryCode("972", "以色列"),
-            CountryCode("971", "阿联酋"),
-            CountryCode("966", "沙特阿拉伯"),
-            CountryCode("20", "埃及"),
-            CountryCode("27", "南非"),
-            CountryCode("234", "尼日利亚"),
-            CountryCode("254", "肯尼亚"),
-            CountryCode("61", "澳大利亚"),
-            CountryCode("64", "新西兰"),
-        )
+    private val countryCodes = PhoneRegions.all
 
     /** 区号选择器：支持按住遥控器在列表里翻页，也能在搜索框按名称或区号过滤。 */
     private fun pickCountryCode(
@@ -786,8 +775,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                 isSingleLine = true
             }
         val list = ListView(context)
-        fun label(rows: List<CountryCode>) = rows.map { "${it.name}  +${it.code}" }
-        var rows = countryCodes.sortedBy { if (it.code == current) "" else it.name }
+        fun label(rows: List<PhoneRegions.Region>) = rows.map { "${it.name}  +${it.code}" }
+        var rows = countryCodes
         list.adapter =
             ArrayAdapter(context, android.R.layout.simple_list_item_1, label(rows))
         var picker: AlertDialog? = null
@@ -804,7 +793,6 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                                     it.name.contains(query) ||
                                     it.code.startsWith(query.removePrefix("+"))
                             }
-                            .sortedBy { if (it.code == current) "" else it.name }
                     list.adapter =
                         ArrayAdapter(context, android.R.layout.simple_list_item_1, label(rows))
                 }

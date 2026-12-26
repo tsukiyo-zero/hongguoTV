@@ -205,4 +205,42 @@ class PhoneLoginTest {
             assertTrue(problem.message.orEmpty().contains("11 位"))
         }
     }
+
+    @Test
+    fun officialRegionsAcceptLocalAndCompactInternationalInput() {
+        val codes = "86 852 853 886 60 65 62 95 63 84 855 81 82 971".split(" ")
+        assertEquals(codes, PhoneRegions.all.map { it.code })
+        for (region in PhoneRegions.all) {
+            for (length in region.lengths) {
+                val digits = (if (region.code == "86") "1" else "9") + "0".repeat(length - 1)
+                val local = if (region.trunkZero) "0$digits" else digits
+                val expected = if (region.code == "86") digits else "+${region.code} $digits"
+                assertEquals(expected, PhoneLogin.format(region.code, local))
+                assertEquals(expected, PhoneLogin.parse("+${region.code}$digits"))
+                assertEquals(expected, PhoneLogin.parse("+${region.code}-$local"))
+            }
+            for (length in listOf(region.lengths.first - 1, region.lengths.last + 1)) {
+                assertTrue(runCatching { PhoneLogin.format(region.code, "1".repeat(length)) }.isFailure)
+            }
+        }
+        for (bad in listOf("+44 1234", "+1 555", "+852" + "1".repeat(11), "+65 1234abcd5678")) {
+            assertTrue(runCatching { PhoneLogin.parse(bad) }.isFailure)
+        }
+    }
+
+    @Test
+    fun sendFailureKeepsErrorAndCooldownWithoutRetry() {
+        for ((error, delay) in listOf(7 to 60, 2301 to 0)) {
+            var calls = 0
+            val login = PhoneLogin(client {
+                calls++
+                200 to """{"message":"error","data":{"error_code":$error}}"""
+            })
+            val failure = runCatching { login.send("+65 " + "9".repeat(8)) }.exceptionOrNull()
+            assertTrue(failure is PhoneLogin.Failure)
+            assertEquals(error, (failure as PhoneLogin.Failure).errorCode)
+            assertEquals(delay, failure.retrySeconds)
+            assertEquals(1, calls)
+        }
+    }
 }

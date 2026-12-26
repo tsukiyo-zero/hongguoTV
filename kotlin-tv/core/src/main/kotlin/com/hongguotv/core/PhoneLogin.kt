@@ -8,14 +8,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
-/**
- * 手机号 + 验证码登录（大陆与境外号码都收）。
- * * [send]：先匿名注册一台**新设备**（[DeviceRegister]），再用这台设备的身份发码。 设备注册仅是前置条件；短信登录换取会话尚未完成实机验收。
- * * [verify]：用**同一台设备**验码，平台在 `Set-Cookie` 里下发 `sessionid`。 换到的凭据带上这台设备的 `device_id` /
- *   `iid`（[AccountCredentials.device]）， 之后账号接口的签名都用它，会话与设备保持一致。
- *
- * 一个实例对应一次登录；重新发码会换一台新设备，之前的验证码随之作废。
- */
+/** 每次发送验证码都使用独立的登录状态，验码期间沿用同一次请求的会话。 */
 class PhoneLogin(private val http: OkHttpClient) {
     var deviceId = ""
     var installId = ""
@@ -28,7 +21,7 @@ class PhoneLogin(private val http: OkHttpClient) {
     val trace = mutableListOf<String>()
 
     /** 平台拒绝时的可读原因，界面直接显示 [message]。 */
-    class Failure(message: String, val errorCode: Int? = null, val canRetryCode: Boolean = false) :
+    class Failure(message: String, val errorCode: Int? = null, val canRetryCode: Boolean = false, val retrySeconds: Int = 0) :
         Exception(message)
 
     /** [maskedMobile] 是平台回显的打码号码（如 `+886******23`）。 */
@@ -52,9 +45,18 @@ class PhoneLogin(private val http: OkHttpClient) {
         // 风控要求滑块验证：电视上没法做，也不去绕它。
         if (data.has("verify_center_decision_conf"))
             throw Failure("平台要求先完成滑块验证，当前电视登录流程不支持，尚未完成登录。")
-        if (reply.optString("message") != "success") throw Failure(describe(data) ?: "验证码没发出去")
+        if (reply.optString("message") != "success") {
+            val error = data.optInt("error_code")
+            val reason = when (error) {
+                7 -> "请求受限，请稍后再试（错误码 7）"
+                2301 -> "当前地区暂不支持注册，可尝试扫码登录（错误码 2301）"
+                else -> describe(data) ?: "验证码发送失败（错误码 $error）"
+            }
+            val delay = data.optInt("retry_time").takeIf { it > 0 } ?: if (error == 7) 60 else 0
+            throw Failure(reason, error, retrySeconds = delay)
+        }
         ticket = data.optString("mobile_ticket")
-        return Sent(data.optString("mobile").ifBlank { mobile }, data.optInt("retry_time", 60))
+        return Sent(data.optString("mobile").takeIf { it.contains('*') } ?: "****" + mobile.takeLast(2), data.optInt("retry_time", 60))
     }
 
     fun verify(code: String): AccountCredentials {
@@ -184,36 +186,9 @@ class PhoneLogin(private val http: OkHttpClient) {
                 "/passport/mobile/validate_code/v1/" to true,
             )
 
-        /**
-         * 区号 + 本地号码 → 平台认的手机号；不合格时抛 [IllegalArgumentException]，[Throwable.message] 可直接显示。
-         * * 大陆（86）：1 开头 11 位，原样发（实测可用）；
-         * * 境外：`+区号 号码`（区号后一个空格，去掉本地开头的 0），passport 的惯用写法； 长度按 E.164——区号 1–3 位，区号 + 号码合计不超过 15
-         *   位，号码至少 4 位。
-         *
-         * 号码里的空格、横线等非数字字符一律忽略。
-         */
-        fun format(countryCode: String, number: String): String {
-            val cc = countryCode.filter(Char::isDigit)
-            val digits = number.filter(Char::isDigit).removePrefix("0")
-            if (cc == "86") {
-                require(digits.matches(Regex("1\\d{10}"))) { "大陆手机号是 1 开头的 11 位数字" }
-                return digits
-            }
-            require(cc.matches(Regex("[1-9]\\d{0,2}"))) { "区号是 1–3 位数字" }
-            require(digits.length >= 4 && cc.length + digits.length <= 15) { "号码长度不对：区号加号码最多 15 位" }
-            return "+$cc $digits"
-        }
+        fun format(countryCode: String, number: String): String =
+            PhoneRegions.normalize(countryCode, number).formatted
 
-        /** 一整串的写法：`13800138000`（大陆），或 `+区号-号码` / `+区号 号码`（如 `+886-0912345678`）。 */
-        fun parse(raw: String): String {
-            val text = raw.trim()
-            if (!text.startsWith("+")) return format("86", text)
-            val cc = text.drop(1).takeWhile(Char::isDigit)
-            val rest = text.drop(1 + cc.length)
-            require(rest.firstOrNull() == '-' || rest.firstOrNull() == ' ') {
-                "境外号码写成 +区号 号码，如 +886 0912345678"
-            }
-            return format(cc, rest)
-        }
+        fun parse(raw: String): String = format("86", raw)
     }
 }
