@@ -66,4 +66,4 @@ Users are responsible for ensuring their use complies with applicable laws
 and terms of service. The authors disclaim any responsibility for misuse
 of this software.
 
-评论表情图使用 Microsoft Fluent Emoji（MIT），通过 GPL HGTV 参考项目取得；许可全文随 APK assets/comment_emoji/LICENSE.txt 分发。为通用替代表情，非红果官方贴图。
+弹幕和评论使用的 53 张 WebP 图片（assets/comment_emoji/1.webp 至 53.webp）及名称对应关系来自红果短剧 Android 7.4.9.32 内置表情配置 v5。图片权利归原权利人所有，项目代码的 GPL 许可不涵盖这些图片。再分发许可尚未核实。

@@ -21,6 +21,28 @@ import org.robolectric.shadows.ShadowLooper
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 class TvSocialTest {
     @Test
+    fun emojiLayoutSharesImagesAndKeepsUnknownTags() {
+        val emoji = CommentEmoji(RuntimeEnvironment.getApplication())
+        val paint = android.graphics.Paint().apply { textSize = 24f }
+        val text = "燃🔥[爽][爱慕]【舔屏】［鼓掌］[好笑] ×2"
+        emoji.prepare(JSONArray().put(JSONObject().put("text", text)), "text")
+        val line = emoji.layout(text, paint)
+        assertEquals(listOf("燃🔥", "[好笑] ×2"), line.parts.filter { it.bitmap == null }.map { it.text })
+        assertEquals(4, line.parts.count { it.bitmap != null })
+        val plain = paint.measureText("燃🔥") + paint.measureText("[好笑] ×2")
+        assertEquals(plain + 96f, line.width, .01f)
+        assertEquals(line.parts[1].offset + 24f, line.parts[2].offset, .01f)
+        paint.textSize = 32f
+        val pair = emoji.layout("[爽][爽]", paint)
+        assertEquals(64f, pair.width, .01f)
+        assertSame(line.parts[1].bitmap, pair.parts[1].bitmap)
+        val comment = emoji.render(text, 32f) as android.text.Spanned
+        val spans = comment.getSpans(0, text.length, android.text.style.ImageSpan::class.java)
+        assertEquals(4, spans.size)
+        assertSame(pair.parts[0].bitmap, (spans.first().drawable as android.graphics.drawable.BitmapDrawable).bitmap)
+    }
+
+    @Test
     fun timedDiagnosticsExposeCountsWithoutIdentityAndSettingsCanScroll() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
