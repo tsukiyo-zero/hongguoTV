@@ -22,6 +22,8 @@ class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) 
     var ticket = ""
     var type = LOGIN_CODE_TYPE
     private var expired = false
+    private var registered: DeviceRegister.Registered? = null
+    private val international get() = mobile.startsWith("+") && !mobile.startsWith("+86 ")
     val cookies = linkedMapOf<String, String>()
     /** Compatibility field; authentication responses are never retained here. */
     val trace = mutableListOf<String>()
@@ -34,6 +36,8 @@ class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) 
     data class Sent(val maskedMobile: String, val retrySeconds: Int)
 
     fun send(mobile: String): Sent {
+        if (mobile.startsWith("+") && !mobile.startsWith("+86 ")) return sendInternational(mobile)
+        registered = null
         // 官方 App 的短信登录不注册新设备：它直接用设备表里的固定 device_id/iid，且不携带
         // 注册 cookie。实测新注册设备 + query 带 device_id 会被 passport 判 `2046`。
         deviceId = VendorConstants.device.getValue("device_id")
@@ -68,6 +72,7 @@ class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) 
     fun verify(code: String): AccountCredentials {
         if (expired) throw Failure("本次登录会话已失效，请重新获取验证码", 1)
         check(deviceId.isNotEmpty()) { "请先发送验证码" }
+        if (international) return verifyInternational(code)
         var params =
             mapOf("mobile" to mobile, "code" to code, "type" to type, "mobile_ticket" to ticket)
         val failures = mutableListOf<Failure>()
@@ -116,6 +121,104 @@ class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) 
                 installId = installId,
                 device = mapOf("device_id" to deviceId, "iid" to installId),
             )
+    }
+
+    /** 境外号码（+区号 号码）走独立国际短信通道。 */
+    private fun sendInternational(mobile: String): Sent {
+        val reg = CloudAccountClient(http).registerDevice()
+            ?: throw Failure("登录设备注册失败，请稍后重试")
+        registered = reg
+        deviceId = reg.deviceId
+        installId = reg.installId
+        cookies.clear()
+        expired = false
+        ticket = ""
+        this.mobile = mobile
+        val request = InternationalSms.request(
+            InternationalSms.BASE.resolve("/passport/mobile/send_code/v1/")!!,
+            reg,
+            mobile,
+            null,
+            System.currentTimeMillis(),
+        )
+        val reply = executeAuth(request)
+        val data = reply.optJSONObject("data") ?: JSONObject()
+        if (data.has("verify_center_decision_conf") || reply.has("verify_center_decision_conf") ||
+            InternationalSms.needsVerification(data)
+        ) throw Failure("平台要求额外验证，当前电视登录流程不支持，尚未完成登录。")
+        val status = InternationalSms.status(reply, data)
+            ?: throw Failure("登录服务返回格式异常，请稍后重试")
+        if (reply.optString("message") != "success" || status != 0) {
+            val reason = when (status) {
+                7, 1106, 1107 -> "请求受限，请稍后再试（错误码 $status）"
+                2301 -> "当前地区暂不支持注册，可尝试扫码登录（错误码 2301）"
+                else -> "验证码发送失败（错误码 $status）"
+            }
+            val delay = data.optInt("retry_time").takeIf { it > 0 } ?: if (status == 7) 60 else 0
+            throw Failure(reason, status, retrySeconds = delay)
+        }
+        val retry = data.optInt("retry_time", 60).coerceIn(1, 3600)
+        return Sent(data.optString("mobile").takeIf { it.contains('*') } ?: "****" + mobile.takeLast(2), retry)
+    }
+
+    private fun verifyInternational(code: String): AccountCredentials {
+        val reg = registered ?: throw Failure("请先获取验证码")
+        if (!code.matches(Regex("[0-9]{4,8}"))) throw Failure("请输入 4—8 位验证码")
+        val request = InternationalSms.request(
+            InternationalSms.BASE.resolve("/passport/mobile/sms_login/")!!,
+            reg,
+            mobile,
+            code,
+            System.currentTimeMillis(),
+        )
+        val reply = executeAuth(request)
+        val data = reply.optJSONObject("data") ?: JSONObject()
+        if (data.has("verify_center_decision_conf") || reply.has("verify_center_decision_conf") ||
+            InternationalSms.needsVerification(data)
+        ) throw Failure("红果要求额外验证，本次登录未完成", 1105)
+        val status = InternationalSms.status(reply, data)
+            ?: throw Failure("登录服务返回格式异常，请稍后重试")
+        val ok = reply.optString("message") == "success" && status == 0 && reply.optJSONObject("data") != null
+        if (!ok) {
+            when (status) {
+                1102, 1202 -> throw Failure("验证码有误，请检查后重新输入", status, canRetryCode = true)
+                1, 1103, 1104 -> throw Failure("验证码已失效，请重新获取后再试", status)
+                1203 -> {
+                    expired = true
+                    cookies.clear()
+                    ticket = ""
+                    throw Failure("错误次数过多或验证码已过期，请重新获取验证码（错误码 $status）", status)
+                }
+                7, 1106, 1107 -> throw Failure("请求过于频繁，请稍后再试（错误码 $status）", status)
+                else -> throw Failure("手机号登录失败，请稍后重试（错误码 $status）", status)
+            }
+        }
+        if (!cookies.containsKey("sessionid") && !cookies.containsKey("sessionid_ss")) {
+            throw Failure("登录没有成功，平台没有下发登录态")
+        }
+        val header = cookies.entries.joinToString("; ") { (name, value) -> "$name=$value" }
+        return AccountCredentialsParser.parseHeader(header).copy(
+            deviceId = deviceId,
+            installId = installId,
+            device = mapOf("device_id" to deviceId, "iid" to installId),
+        )
+    }
+
+    private fun executeAuth(request: Request): JSONObject {
+        diagnostics?.callStarted()
+        return http.newCall(request).execute().use { response ->
+            diagnostics?.response(response.code)
+            response.headers("Set-Cookie").forEach { line ->
+                val pair = line.substringBefore(';')
+                val name = pair.substringBefore('=').trim()
+                val value = pair.substringAfter('=', "").trim()
+                if (name.isNotEmpty() && value.isNotEmpty()) cookies[name] = value
+            }
+            val text = cloudResponse(response)
+            val parsed = runCatching { JSONObject(text) }.getOrNull()
+            diagnostics?.parsed(parsed)
+            parsed ?: throw Failure("登录服务返回格式异常，请稍后重试")
+        }
     }
 
     /** 带这台设备的身份签名后发一次 passport 请求；`Set-Cookie` 并进 [cookies]，返回 JSON（非 JSON 时包成 `raw`）。 */

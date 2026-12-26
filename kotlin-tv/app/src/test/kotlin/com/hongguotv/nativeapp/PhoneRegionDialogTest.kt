@@ -61,13 +61,20 @@ class PhoneRegionDialogTest {
         val info = activity.applicationInfo
         val flags = info.flags
         val calls = java.util.concurrent.atomic.AtomicInteger()
+        val sends = java.util.concurrent.atomic.AtomicInteger()
         try {
             info.flags = flags or android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE
             val fake = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
                 calls.incrementAndGet()
-                okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
-                    .code(200).message("fixture")
-                    .body("""{"message":"error","data":{"error_code":7,"description":"private"}}""".toResponseBody())
+                val body = if (request.url.encodedPath == "/service/2/device_register/") {
+                    """{"device_id":"333","install_id":"444"}"""
+                } else {
+                    sends.incrementAndGet()
+                    """{"message":"error","data":{"error_code":7,"description":"private"}}"""
+                }
+                okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200).message("fixture").body(body.toResponseBody())
                     .build()
             }.build()
             account.javaClass.getDeclaredField("phoneHttp").apply { isAccessible = true }.set(account, fake)
@@ -83,7 +90,8 @@ class PhoneRegionDialogTest {
                 .get(account) as java.util.concurrent.ExecutorService
             worker.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            assertEquals(1, calls.get())
+            assertEquals(1, sends.get())
+            assertEquals(2, calls.get())
             assertFalse(send.isEnabled)
             val action = inputs.filterIsInstance<Button>().first { it.text == "查看脱敏诊断" }
             assertEquals(View.VISIBLE, action.visibility)
