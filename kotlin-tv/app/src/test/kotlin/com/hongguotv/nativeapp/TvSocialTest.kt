@@ -158,6 +158,36 @@ class TvSocialTest {
     }
 
     @Test
+    fun firstPageErrorCanRetryAndShowEmptyState() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val anchor = Button(activity)
+        activity.setContentView(anchor)
+        var attempts = 0
+        val social = TvSocial(activity, { null }, { null }, { _, _, cursor ->
+            assertEquals("", cursor)
+            if (++attempts == 1) throw java.net.SocketTimeoutException()
+            JSONObject().put("items", JSONArray()).put("hasMore", false)
+        })
+        try {
+            social.showComments(anchor, "123456" to "234567")
+            flush(social)
+            val decor = ShadowDialog.getLatestDialog().window!!.decorView
+            assertTrue(views(decor).any { it.text.contains("请求超时") && it.visibility == View.VISIBLE })
+            val retry = views(decor).single { it.text == "重新加载" }
+            assertTrue(retry.hasFocus())
+            retry.performClick()
+            flush(social)
+            assertEquals(2, attempts)
+            assertTrue(views(decor).any { it.text == "本集暂无评论" && it.visibility == View.VISIBLE })
+            assertEquals(View.GONE, retry.visibility)
+        } finally {
+            social.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun remoteCommentContinuationDeduplicatesAndRestoresFocus() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
@@ -177,6 +207,7 @@ class TvSocialTest {
                 { "123456" to "234567" },
                 { _, _, cursor ->
                     synchronized(calls) { calls.add(cursor) }
+                    if (calls.size == 2) throw com.hongguotv.core.EmptyCommentResponse()
                     val rows = JSONArray()
                     for (id in if (cursor.isEmpty()) listOf("1", "2") else listOf("2", "3")) rows
                         .put(
@@ -208,7 +239,11 @@ class TvSocialTest {
             assertTrue(views(decor).any { it.text.contains("已加载 2 条") })
             views(decor).first { it.text == "加载更多评论" }.performClick()
             flush(social)
-            assertEquals(listOf("", "next"), calls)
+            assertTrue(views(decor).any { it.text.contains("服务器返回空内容") })
+            assertTrue(views(decor).any { it.text.toString() == "评论2" })
+            views(decor).single { it.text == "重新加载" }.performClick()
+            flush(social)
+            assertEquals(listOf("", "next", "next"), calls)
             assertTrue(views(decor).any { it.text.contains("已加载 3 条") })
             assertEquals(1, views(decor).count { it.text.contains("作者2") })
             views(decor).first { it.text == "关闭" }.performClick()

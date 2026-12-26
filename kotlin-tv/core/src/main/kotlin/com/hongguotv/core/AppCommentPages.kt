@@ -5,8 +5,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** App episode comments, including the server-issued continuation cursor. No write methods. */
-class AppCommentPages {
-    private val transport = CommentTransport()
+class AppCommentPages internal constructor(
+    private val fetch: (String, JSONObject, Int, Int) -> JSONObject,
+) {
+    constructor() : this(CommentTransport(PlaybackDeviceSession.shared)::read)
 
     fun read(series: String, episode: String, cursor: String): JSONObject {
         require(series.matches(Regex("[0-9]{6,30}")) && episode.matches(Regex("[0-9]{6,30}")))
@@ -25,7 +27,14 @@ class AppCommentPages {
                 .put("aid", 8662)
                 .put("compliance_status", 0)
                 .put("business_param", JSONObject().put("book_id", series).put("req_type", 0))
-        return parse(transport.read(episode, payload, 4, 18), series, episode, cursor)
+        // 只对空正文补读一次，保持原分集和分页位置，切换或关闭面板后停止。
+        val result = try {
+            fetch(episode, payload, 4, 18)
+        } catch (_: EmptyCommentResponse) {
+            RequestScope.ensureActive()
+            fetch(episode, payload, 4, 18)
+        }
+        return parse(result, series, episode, cursor)
     }
 
     companion object {

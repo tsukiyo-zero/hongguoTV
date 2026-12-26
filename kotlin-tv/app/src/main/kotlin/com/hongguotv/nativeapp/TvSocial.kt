@@ -296,23 +296,35 @@ class TvSocial(
         var pageGeneration = 0
         val seen = mutableSetOf<String>()
         val cursors = mutableSetOf<String>()
-        val body =
-            LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                background = TvVisual.panel(activity)
-            }
-        body.addView(label("评论与剧评", 22f))
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            setBackgroundColor(Color.rgb(16, 26, 41))
+        }
         val tabs = LinearLayout(activity)
         body.addView(tabs)
-        val status = label("匿名读取 · 点赞数量只读", 14f)
+        val status = label("", 15f).apply { setTextColor(TvStyle.muted) }
         body.addView(status)
         val scroll = ScrollView(activity)
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(list)
         body.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val message = label("", 18f).apply {
+            gravity = Gravity.CENTER
+            setLineSpacing(dp(6).toFloat(), 1f)
+        }
+        body.addView(message, LinearLayout.LayoutParams(-1, 0, 1f))
+        fun showState(value: String) {
+            val empty = seen.isEmpty()
+            message.text = value
+            message.visibility = if (empty) View.VISIBLE else View.GONE
+            scroll.visibility = if (empty) View.GONE else View.VISIBLE
+            status.visibility = if (empty) View.GONE else View.VISIBLE
+            status.text = value
+        }
         lateinit var load: TextView
         lateinit var read: () -> Unit
+        var failed = false
         fun addRow(row: JSONObject) {
             val created = row.optLong("created")
             val date =
@@ -363,7 +375,9 @@ class TvSocial(
         read = {
             if (!busy && more && !disposed) {
                 busy = true
-                load.text = "正在读取…"
+                failed = false
+                showState(if (reviewMode) "正在加载整剧剧评…" else "正在加载本集评论…")
+                load.text = "加载中…"
                 val sent = cursor
                 val mode = reviewMode
                 val batch = pageGeneration
@@ -387,28 +401,49 @@ class TvSocial(
                             )
                                 return@post
                             busy = false
-                            val previousScroll = scroll.scrollY
+                            val previousCount = list.childCount
                             val rows = page.getJSONArray("items")
                             for (i in 0 until rows.length()) {
                                 val row = rows.getJSONObject(i)
                                 if (seen.add(row.getString("id"))) addRow(row)
                             }
-                            scroll.post { if (!disposed) scroll.scrollTo(0, previousScroll) }
                             more = !mode && page.getBoolean("hasMore")
                             if (more) {
                                 val next = page.getString("nextCursor")
                                 if (!cursors.add(next)) {
                                     more = false
-                                    status.text = "游标重复，停止自动加载；可重新打开重试。"
                                 }
                                 cursor = next
                             }
-                            status.text =
-                                if (mode) "官网节选 ${seen.size} 条 / 共 ${page.optLong("total")} 条"
-                                else "已加载 ${seen.size} 条 / 共 ${page.optLong("total")} 条"
-                            load.text = if (more) "加载更多评论" else if (mode) "官网剧评节选已读完" else "已到末尾"
+                            val total = page.optLong("total")
+                            val summary = when {
+                                seen.isEmpty() && more -> "本页没有可显示的评论，请继续加载"
+                                seen.isEmpty() -> if (mode) "暂无整剧剧评" else "本集暂无评论"
+                                mode -> "官网剧评节选 · 已加载 ${seen.size} 条"
+                                total >= seen.size -> "已加载 ${seen.size} 条 / 共 $total 条"
+                                else -> "已加载 ${seen.size} 条"
+                            }
+                            showState(summary)
+                            load.text = if (more) "加载更多评论" else "已到末尾"
+                            // 手动翻页后从第一条新增评论接着读，自动翻页不移动焦点。
+                            if (load.hasFocus()) {
+                                val nextRow = list.getChildAt(previousCount)
+                                if (nextRow != null) nextRow.requestFocus()
+                                else if (!more) {
+                                    (list.getChildAt(previousCount - 1) ?: tabs.getChildAt(if (mode) 1 else 0)).requestFocus()
+                                }
+                            }
+                            load.visibility = if (more) View.VISIBLE else View.GONE
                         }
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
+                        val reason = when (error) {
+                            is EmptyCommentResponse -> "服务器返回空内容"
+                            is java.io.InterruptedIOException -> "请求超时"
+                            is java.net.UnknownHostException, is java.net.ConnectException -> "无法连接服务器"
+                            is org.json.JSONException -> "返回格式异常"
+                            is IllegalArgumentException -> "数据校验失败"
+                            else -> "服务暂不可用"
+                        }
                         main.post {
                             if (
                                 !disposed &&
@@ -417,34 +452,65 @@ class TvSocial(
                                     mode == reviewMode
                             ) {
                                 busy = false
-                                load.text = "加载失败，按确认重试"
-                                status.text = "保留已有评论，重试使用原游标"
+                                failed = true
+                                val subject = if (mode) "整剧剧评" else "本集评论"
+                                if (seen.isEmpty()) {
+                                    showState("${subject}加载失败\n$reason")
+                                } else {
+                                    showState("已加载 ${seen.size} 条 · $reason")
+                                }
+                                load.text = "重新加载"
+                                if (seen.isEmpty() && tabs.getChildAt(if (mode) 1 else 0).hasFocus()) {
+                                    load.requestFocus()
+                                }
                             }
                         }
                     }
                 }
             }
         }
+        fun markTab() {
+            for (index in 0..1) {
+                val tab = tabs.getChildAt(index) as TextView
+                tab.isSelected = (index == 1) == reviewMode
+                tab.setTextColor(if (tab.isSelected) Color.rgb(255, 161, 108) else TvStyle.text)
+            }
+        }
         fun select(mode: Boolean) {
+            if (reviewMode == mode) {
+                if (failed) read()
+                return
+            }
             pageGeneration++
             commentScope?.cancel()
             reviewMode = mode
+            markTab()
             busy = false
             cursor = ""
             more = true
             seen.clear()
             cursors.clear()
             list.removeAllViews()
+            scroll.scrollTo(0, 0)
+            load.visibility = View.VISIBLE
             read()
         }
-        tabs.addView(button("本集评论") { select(false) }, LinearLayout.LayoutParams(0, -2, 1f))
-        tabs.addView(button("整剧剧评") { select(true) }, LinearLayout.LayoutParams(0, -2, 1f))
-        load = button("加载更多评论") { read() }
-        body.addView(load)
-        body.addView(label("上下浏览，到底继续加载。发送、回复未接入。", 13f))
-        body.addView(button("关闭") { d.dismiss() })
+        fun addAction(row: LinearLayout, title: String, action: () -> Unit): TextView {
+            val view = button(title, action).apply { gravity = Gravity.CENTER }
+            row.addView(view, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                if (row.childCount > 0) marginStart = dp(10)
+            })
+            return view
+        }
+        addAction(tabs, "本集评论") { select(false) }
+        addAction(tabs, "整剧剧评") { select(true) }
+        markTab()
+        val footer = LinearLayout(activity).apply { setPadding(0, dp(10), 0, 0) }
+        body.addView(footer)
+        load = addAction(footer, "加载更多评论") { read() }
+        addAction(footer, "关闭") { d.dismiss() }
         scroll.setOnScrollChangeListener { _: View, _: Int, y: Int, _: Int, _: Int ->
-            if (!reviewMode && y > 0 && y + scroll.height >= list.height - dp(80)) read()
+            if (!failed && !reviewMode && y > 0 && y + scroll.height >= list.height - dp(80)) read()
         }
         d.setContentView(body)
         d.setOnDismissListener {
@@ -460,7 +526,7 @@ class TvSocial(
         d.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
             setGravity(Gravity.END)
-            setDimAmount(0f)
+            setDimAmount(if (player() == null) .38f else .12f)
             setLayout(
                 minOf(dp(500), (activity.resources.displayMetrics.widthPixels * .65).toInt()),
                 -1,
