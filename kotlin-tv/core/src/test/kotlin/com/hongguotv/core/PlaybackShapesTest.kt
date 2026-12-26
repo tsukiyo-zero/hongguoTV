@@ -40,8 +40,9 @@ class PlaybackShapesTest {
     fun defaultOrderStartsWithRecentlyVerifiedCombination() {
         PlaybackShapeMemory.restore(null)
         val order = PlaybackShapeMemory.order()
-        // 2026-11-24 起单集 video_model 重新放行，排在最前。
-        assertEquals(PlaybackShape(PlaybackPath.POST_VIDEO_MODEL, PlaybackSigner.V5), order.first())
+        // 优先能返回完整清晰度阶梯的 preload / video_tab，单集 video_model 仅作兜底。
+        assertEquals(PlaybackShape(PlaybackPath.POST_PRELOAD, PlaybackSigner.V5), order.first())
+        assertEquals(PlaybackShape(PlaybackPath.GET_VIDEO_TAB, PlaybackSigner.V5), order[1])
         assertEquals(PlaybackShape.all.size, order.size)
     }
 
@@ -49,6 +50,16 @@ class PlaybackShapesTest {
     fun preferredShapeMovesToFront() {
         PlaybackShapeMemory.restore(v1Argus)
         assertEquals(v1Argus, PlaybackShapeMemory.order().first())
+    }
+
+    @Test
+    fun limitedSinglePreferenceYieldsToFullLadderShapes() {
+        val limited = PlaybackShape(PlaybackPath.POST_VIDEO_MODEL, PlaybackSigner.V5)
+        PlaybackShapeMemory.restore(limited)
+        val order = PlaybackShapeMemory.order()
+        assertEquals(PlaybackShape(PlaybackPath.POST_PRELOAD, PlaybackSigner.V5), order.first())
+        assertEquals(PlaybackShape(PlaybackPath.GET_VIDEO_TAB, PlaybackSigner.V5), order[1])
+        assertTrue(order.indexOf(limited) > 1)
     }
 
     @Test

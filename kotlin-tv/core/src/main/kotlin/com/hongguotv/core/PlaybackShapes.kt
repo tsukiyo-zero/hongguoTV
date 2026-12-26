@@ -56,6 +56,16 @@ data class PlaybackShape(val path: PlaybackPath, val signer: PlaybackSigner) {
                 PlaybackShape(PlaybackPath.POST_PLAYER, PlaybackSigner.ARGUS),
             )
 
+        /**
+         * 能返回完整清晰度阶梯的形态：preload 与 video_tab 返回 360P–1080P 多档；
+         * 单集 `video_model/v1` 当前只返回一档 720P（约 364 kbps），仅作为兜底。
+         */
+        val fullLadder: List<PlaybackShape> =
+            listOf(
+                PlaybackShape(PlaybackPath.POST_PRELOAD, PlaybackSigner.V5),
+                PlaybackShape(PlaybackPath.GET_VIDEO_TAB, PlaybackSigner.V5),
+            )
+
         fun parse(value: String?): PlaybackShape? = all.firstOrNull { it.label == value }
     }
 }
@@ -80,10 +90,16 @@ object PlaybackShapeMemory {
         failures.clear()
     }
 
+    private val limitedSingle = PlaybackShape(PlaybackPath.POST_VIDEO_MODEL, PlaybackSigner.V5)
+
     fun order(): List<PlaybackShape> =
         buildList {
-            preferred?.let { add(it) }
-            PlaybackShape.all.filterTo(this) { it != preferred }
+            // 先尝试能返回完整档位的形态；历史上记住的单集 video-model 只给 720P，必须让位。
+            val first = preferred
+            if (first != null && first != limitedSingle) add(first)
+            PlaybackShape.fullLadder.filterTo(this) { it !in this }
+            if (first != null && first !in this) add(first)
+            PlaybackShape.all.filterTo(this) { it !in this }
         }
 
     fun success(shape: PlaybackShape) {

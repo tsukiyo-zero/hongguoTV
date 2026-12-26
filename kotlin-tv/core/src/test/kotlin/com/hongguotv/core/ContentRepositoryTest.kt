@@ -426,8 +426,9 @@ class ContentRepositoryTest {
                     JSONObject(inlinePlaybackFixture()).put("code", 0).toString()
             }
             assertEquals("https://example.com/video", repo.streamLadder("123").renditions.single().url)
-            assertEquals(listOf(preload.path.segment, current.path.segment.trimEnd('/')), requests.map { it.trim('/') })
-            assertEquals(current, PlaybackShapeMemory.current())
+            val get = PlaybackShape(PlaybackPath.GET_VIDEO_TAB, PlaybackSigner.V5)
+            assertEquals(listOf(preload.path.segment, get.path.segment), requests.map { it.trim('/') })
+            assertEquals(get, PlaybackShapeMemory.current())
         } finally {
             PlaybackShapeMemory.restore(previous)
         }
@@ -435,7 +436,7 @@ class ContentRepositoryTest {
 
     @Test
     fun legacyShapesRejectOtherwisePlayableModelsForAnotherEpisode() {
-        val current = PlaybackShape(PlaybackPath.POST_VIDEO_MODEL, PlaybackSigner.V5)
+        val current = PlaybackShape(PlaybackPath.POST_PRELOAD, PlaybackSigner.V5)
         val previous = PlaybackShapeMemory.current()
         try {
             for (path in listOf(PlaybackPath.GET_VIDEO_TAB, PlaybackPath.POST_VIDEO_MODEL)) {
