@@ -147,7 +147,7 @@ internal fun openStream(
     speculative: Boolean = false,
     supportsTrack: (VideoTracks.Track?) -> Boolean,
 ): OpenedStream? {
-    val ladder = repository.streamLadder(id, metadataAhead, speculative, collectQuality = BuildConfig.DEBUG)
+    val ladder = repository.streamLadder(id, metadataAhead, speculative, collectQuality = true)
     fun tryOrder(order: List<Rendition>, trackCheck: (VideoTracks.Track?) -> Boolean): OpenedStream? {
         for (rendition in order) {
             val video = RemoteVideo(http, rendition.toStreamInfo())
@@ -155,7 +155,7 @@ internal fun openStream(
                 video.prepare(initialBytes)
                 val track = video.trackInfo()
                 if (trackCheck(track)) {
-                    if (BuildConfig.DEBUG) QualityDiagnostics.remember(video, ladder, rendition)
+                    QualityDiagnostics.remember(video, ladder, rendition)
                     return OpenedStream(video, rendition, ladder.renditions, track)
                 }
                 Log.i(

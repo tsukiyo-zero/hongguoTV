@@ -124,7 +124,7 @@ data class Rendition(
  * decoders at 1920x1088 with width/height checked independently, rejecting portrait sizes.
  */
 class StreamLadder(val renditions: List<Rendition>) {
-    // 仅调试时填充已过滤的档位数字，不持有原始响应，也不参与选流。
+    // 采集画质诊断时填充已过滤的档位数字，不持有原始响应，也不参与选流。
     var excludedBytevc2: List<Int> = emptyList()
         internal set
 

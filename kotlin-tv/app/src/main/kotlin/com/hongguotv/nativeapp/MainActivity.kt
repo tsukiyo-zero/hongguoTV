@@ -5733,7 +5733,8 @@ class MainActivity : Activity() {
                             "伴机代解码 ${if (relayStore.enabled) "开" else "关"}",
                             "从头播放",
                             "重置设备能力记录",
-                        ) + if (BuildConfig.DEBUG) listOf("画质诊断 Q1") else emptyList(),
+                            "画质诊断 Q1",
+                        ),
                         more,
                         { choice ->
                             main.post {
@@ -5774,7 +5775,7 @@ class MainActivity : Activity() {
                                             seekTo(0)
                                             hidePanel()
                                         }
-                                        9 -> if (BuildConfig.DEBUG) {
+                                        9 -> {
                                             val relay = relayCurrentHlsUrl.isNotBlank() || quality.startsWith("伴机转码")
                                             tvTools.showQualityReport(
                                                 QualityDiagnostics.snapshot(
