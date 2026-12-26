@@ -64,6 +64,23 @@ class AppCommentPagesTest {
             )
 
     @Test
+    fun emptyBodyRetriesOnceWithSameCursor() {
+        val calls = mutableListOf<String>()
+        val reader = AppCommentPages { _, payload, _, _ ->
+            calls.add(payload.getString("cursor"))
+            if (calls.size == 1) throw EmptyCommentResponse()
+            page(next = 40)
+        }
+        val result = reader.read("123456", "234567", cursor(20))
+        assertEquals(listOf(cursor(20), cursor(20)), calls)
+        assertEquals(cursor(40), result.getString("nextCursor"))
+        var attempts = 0
+        val empty = AppCommentPages { _, _, _, _ -> attempts++; throw EmptyCommentResponse() }
+        assertThrows(EmptyCommentResponse::class.java) { empty.read("123456", "234567", "") }
+        assertEquals(2, attempts)
+    }
+
+    @Test
     fun preservesRealIdentityTotalsAndCursorWhileDeduplicating() {
         val result =
             AppCommentPages.parse(

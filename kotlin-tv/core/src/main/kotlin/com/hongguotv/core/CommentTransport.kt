@@ -82,9 +82,12 @@ internal class CommentTransport(
             if (!response.isSuccessful) throw IOException("评论读取失败（HTTP ${response.code}）")
             val bytes =
                 response.body?.byteStream()?.let { readCommentBytes(it, 2 * 1024 * 1024) }
-                    ?: throw IOException("评论响应为空")
+                    ?: throw EmptyCommentResponse()
+            if (bytes.isEmpty()) throw EmptyCommentResponse()
             if (bytes.size > 2 * 1024 * 1024) throw IOException("评论响应过大")
             JSONObject(String(bytes, Charsets.UTF_8))
         }
     }
 }
+
+class EmptyCommentResponse : IOException("评论响应为空")
