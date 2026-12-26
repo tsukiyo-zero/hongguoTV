@@ -5733,7 +5733,7 @@ class MainActivity : Activity() {
                             "伴机代解码 ${if (relayStore.enabled) "开" else "关"}",
                             "从头播放",
                             "重置设备能力记录",
-                            "画质诊断 Q1",
+                            "画质诊断",
                         ),
                         more,
                         { choice ->

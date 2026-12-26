@@ -82,7 +82,7 @@ class TvTools(private val activity: Activity) {
     internal fun showQualityReport(report: QualityDiagnostics.Report, anchor: View) {
         val body = column()
         body.setBackgroundColor(Color.rgb(16, 26, 41))
-        body.addView(label("画质诊断 Q1   ·   打开时快照", 20f).apply {
+        body.addView(label("画质诊断   ·   打开时快照", 20f).apply {
             setTextColor(TvStyle.text)
             setTypeface(null, android.graphics.Typeface.BOLD)
         })
