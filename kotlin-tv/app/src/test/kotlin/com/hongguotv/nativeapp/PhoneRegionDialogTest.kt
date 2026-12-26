@@ -71,7 +71,7 @@ class PhoneRegionDialogTest {
                     """{"device_id":"333","install_id":"444"}"""
                 } else {
                     sends.incrementAndGet()
-                    """{"message":"error","data":{"error_code":7,"description":"private"}}"""
+                    """{"message":"error","data":{"error_code":7,"retry_time":7200,"description":"private"}}"""
                 }
                 okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
                     .code(200).message("fixture").body(body.toResponseBody())
@@ -102,7 +102,13 @@ class PhoneRegionDialogTest {
             assertTrue(text.contains("+852 · 本地号码 8 位"))
             assertFalse(text.contains(digits))
             assertFalse(text.contains("private"))
+            assertTrue(text.contains("设备初始化已完成"))
+            assertTrue(send.text.startsWith("7200s"))
             panel.dismiss()
+            dialog.dismiss()
+            account.javaClass.getDeclaredMethod("phone").apply { isAccessible = true }.invoke(account)
+            val reopened = views(ShadowAlertDialog.getLatestAlertDialog().window!!.decorView)
+            assertTrue(reopened.filterIsInstance<Button>().any { !it.isEnabled && it.text.endsWith("后重发") })
         } finally {
             info.flags = flags
             account.destroy()

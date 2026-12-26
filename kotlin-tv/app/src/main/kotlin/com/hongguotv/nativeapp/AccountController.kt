@@ -526,6 +526,9 @@ class AccountController(private val activity: Activity, private val play: (Cloud
      * 手机号与验证码放在同一个对话框里：号码输入、「获取验证码」（发送后按钮倒数读秒）、
      * 验证码输入与登录按钮，流程与手机 App 一致，避免电视上两次弹窗来回切换。
      */
+    // 只在当前账户控制器中保留重发期限，关闭弹窗不清零，也不保存号码。
+    private var resendAt = 0L
+
     private fun phone() {
         val context = activity
         val density = context.resources.displayMetrics.density
@@ -658,27 +661,22 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             countdown?.let(main::removeCallbacks)
             countdown = null
         }
-        fun startCountdown(seconds: Int) {
+        fun extendCooldown(seconds: Int) {
+            if (seconds > 0) resendAt = maxOf(resendAt, android.os.SystemClock.elapsedRealtime() + seconds * 1000L)
+        }
+        fun refreshCountdown() {
             stopCountdown()
-            var left = seconds.coerceIn(1, 600)
-            val tick =
-                object : Runnable {
-                    override fun run() {
-                        if (dialog?.isShowing != true) return
-                        send.isEnabled = left <= 0 && !checking
-                        if (left <= 0) countdown = null
-                        send.text = if (left > 0) "${left}s 后重发" else "获取验证码"
-                        if (left > 0) {
-                            left--
-                            main.postDelayed(this, 1000)
-                        }
-                    }
+            val tick = object : Runnable {
+                override fun run() {
+                    if (dialog?.isShowing != true) return
+                    val left = (resendAt - android.os.SystemClock.elapsedRealtime() + 999L) / 1000L
+                    send.isEnabled = left <= 0 && !checking
+                    send.text = if (left > 0) "${left}s 后重发" else "获取验证码"
+                    if (left > 0) main.postDelayed(this, 1000L) else countdown = null
                 }
+            }
             countdown = tick
-            send.isEnabled = false
-            send.text = "${left}s 后重发"
-            left--
-            main.postDelayed(tick, 1000)
+            tick.run()
         }
 
         dialog?.dismiss()
@@ -692,6 +690,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                 .create()
                 .also { it.show() }
 
+        refreshCountdown()
         dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
             if (busy) return@setOnClickListener
             val current = login
@@ -733,7 +732,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     checking = false
                     mobile.isEnabled = true
                     countryButton.isEnabled = true
-                    send.isEnabled = countdown == null
+                    extendCooldown((failure as? PhoneLogin.Failure)?.retrySeconds ?: 0)
+                    refreshCountdown()
                     dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = true
                     hint.text = "登录失败：${safeError(failure)}"
                     if (failure is PhoneLogin.Failure && !failure.canRetryCode) {
@@ -778,15 +778,17 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             task(
                 { fresh.send(number) },
                 { sent ->
+                    extendCooldown(sent.retrySeconds)
                     if (owner !== dialog || owner?.isShowing != true) return@task
                     mobile.isEnabled = true
                     countryButton.isEnabled = true
                     showReport(fresh.diagnostics?.report(null))
                     login = fresh
                     hint.text = "验证码已发送至 ${sent.maskedMobile}"
-                    startCountdown(sent.retrySeconds)
+                    refreshCountdown()
                 },
                 { failure ->
+                    extendCooldown((failure as? PhoneLogin.Failure)?.retrySeconds ?: 0)
                     if (owner !== dialog || owner?.isShowing != true) return@task
                     mobile.isEnabled = true
                     countryButton.isEnabled = true
@@ -794,8 +796,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     send.text = "获取验证码"
                     showReport(fresh.diagnostics?.report(failure))
                     hint.text = "发码失败：${safeError(failure)}"
-                    val delay = (failure as? PhoneLogin.Failure)?.retrySeconds ?: 0
-                    if (delay > 0) startCountdown(delay)
+                    refreshCountdown()
                 },
             )
         }

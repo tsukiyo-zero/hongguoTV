@@ -35,9 +35,20 @@ class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) 
     /** [maskedMobile] 是平台回显的打码号码（如 `+886******23`）。 */
     data class Sent(val maskedMobile: String, val retrySeconds: Int)
 
-    fun send(mobile: String): Sent {
-        if (mobile.startsWith("+") && !mobile.startsWith("+86 ")) return sendInternational(mobile)
+    private val pending = linkedMapOf<String, okhttp3.Cookie>()
+
+    private fun clearInternational() {
         registered = null
+        pending.clear()
+        cookies.clear()
+        ticket = ""
+        expired = true
+    }
+
+    fun send(mobile: String): Sent {
+        clearInternational()
+        diagnostics?.begin(PhoneDiagnostics.Step.SEND)
+        if (mobile.startsWith("+") && !mobile.startsWith("+86 ")) return sendInternational(mobile)
         // 官方 App 的短信登录不注册新设备：它直接用设备表里的固定 device_id/iid，且不携带
         // 注册 cookie。实测新注册设备 + query 带 device_id 会被 passport 判 `2046`。
         deviceId = VendorConstants.device.getValue("device_id")
@@ -62,17 +73,25 @@ class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) 
                 2301 -> "当前地区暂不支持注册，可尝试扫码登录（错误码 2301）"
                 else -> describe(data) ?: "验证码发送失败（错误码 $error）"
             }
-            val delay = data.optInt("retry_time").takeIf { it > 0 } ?: if (error == 7) 60 else 0
+            val delay = retryDelay(data, error)
             throw Failure(reason, error, retrySeconds = delay)
         }
         ticket = data.optString("mobile_ticket")
-        return Sent(data.optString("mobile").takeIf { it.contains('*') } ?: "****" + mobile.takeLast(2), data.optInt("retry_time", 60))
+        return Sent(data.optString("mobile").takeIf { it.contains('*') } ?: "****" + mobile.takeLast(2), retryDelay(data, null))
     }
 
     fun verify(code: String): AccountCredentials {
         if (expired) throw Failure("本次登录会话已失效，请重新获取验证码", 1)
         check(deviceId.isNotEmpty()) { "请先发送验证码" }
-        if (international) return verifyInternational(code)
+        if (international) {
+            diagnostics?.begin(PhoneDiagnostics.Step.VERIFY)
+            return try {
+                verifyInternational(code).also { clearInternational() }
+            } catch (failure: Failure) {
+                if (!failure.canRetryCode) clearInternational()
+                throw failure
+            }
+        }
         var params =
             mapOf("mobile" to mobile, "code" to code, "type" to type, "mobile_ticket" to ticket)
         val failures = mutableListOf<Failure>()
@@ -125,14 +144,14 @@ class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) 
 
     /** 境外号码（+区号 号码）走独立国际短信通道。 */
     private fun sendInternational(mobile: String): Sent {
+        diagnostics?.begin(PhoneDiagnostics.Step.REGISTER)
+        diagnostics?.callStarted()
         val reg = CloudAccountClient(http).registerDevice()
             ?: throw Failure("登录设备注册失败，请稍后重试")
-        registered = reg
+        diagnostics?.begin(PhoneDiagnostics.Step.SEND)
         deviceId = reg.deviceId
         installId = reg.installId
         cookies.clear()
-        expired = false
-        ticket = ""
         this.mobile = mobile
         val request = InternationalSms.request(
             InternationalSms.BASE.resolve("/passport/mobile/send_code/v1/")!!,
@@ -141,7 +160,7 @@ class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) 
             null,
             System.currentTimeMillis(),
         )
-        val reply = executeAuth(request)
+        val (reply, received) = executeAuth(request)
         val data = reply.optJSONObject("data") ?: JSONObject()
         if (data.has("verify_center_decision_conf") || reply.has("verify_center_decision_conf") ||
             InternationalSms.needsVerification(data)
@@ -154,16 +173,22 @@ class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) 
                 2301 -> "当前地区暂不支持注册，可尝试扫码登录（错误码 2301）"
                 else -> "验证码发送失败（错误码 $status）"
             }
-            val delay = data.optInt("retry_time").takeIf { it > 0 } ?: if (status == 7) 60 else 0
+            val delay = retryDelay(data, status)
             throw Failure(reason, status, retrySeconds = delay)
         }
-        val retry = data.optInt("retry_time", 60).coerceIn(1, 3600)
+        // 发码响应不能证明已登录，仅暂存非登录态的辅助字段。
+        for (cookie in received) {
+            if (cookie.name !in sessionNames) pending[cookie.name] = cookie
+        }
+        registered = reg
+        expired = false
+        val retry = retryDelay(data, null)
         return Sent(data.optString("mobile").takeIf { it.contains('*') } ?: "****" + mobile.takeLast(2), retry)
     }
 
     private fun verifyInternational(code: String): AccountCredentials {
         val reg = registered ?: throw Failure("请先获取验证码")
-        if (!code.matches(Regex("[0-9]{4,8}"))) throw Failure("请输入 4—8 位验证码")
+        if (!code.matches(Regex("[0-9]{4,8}"))) throw Failure("请输入 4—8 位验证码", canRetryCode = true)
         val request = InternationalSms.request(
             InternationalSms.BASE.resolve("/passport/mobile/sms_login/")!!,
             reg,
@@ -171,7 +196,7 @@ class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) 
             code,
             System.currentTimeMillis(),
         )
-        val reply = executeAuth(request)
+        val (reply, received) = executeAuth(request)
         val data = reply.optJSONObject("data") ?: JSONObject()
         if (data.has("verify_center_decision_conf") || reply.has("verify_center_decision_conf") ||
             InternationalSms.needsVerification(data)
@@ -183,20 +208,20 @@ class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) 
             when (status) {
                 1102, 1202 -> throw Failure("验证码有误，请检查后重新输入", status, canRetryCode = true)
                 1, 1103, 1104 -> throw Failure("验证码已失效，请重新获取后再试", status)
-                1203 -> {
-                    expired = true
-                    cookies.clear()
-                    ticket = ""
-                    throw Failure("错误次数过多或验证码已过期，请重新获取验证码（错误码 $status）", status)
-                }
-                7, 1106, 1107 -> throw Failure("请求过于频繁，请稍后再试（错误码 $status）", status)
+                1203 -> throw Failure("错误次数过多或验证码已过期，请重新获取验证码（错误码 $status）", status)
+                7, 1106, 1107 -> throw Failure("请求过于频繁，请稍后再试（错误码 $status）",
+                    status, retrySeconds = retryDelay(data, status))
                 else -> throw Failure("手机号登录失败，请稍后重试（错误码 $status）", status)
             }
         }
-        if (!cookies.containsKey("sessionid") && !cookies.containsKey("sessionid_ss")) {
+        // 只合并成功响应。后出现的同名字段覆盖旧值，空值或过期值视为删除。
+        for (cookie in received) pending[cookie.name] = cookie
+        val now = System.currentTimeMillis()
+        val valid = pending.values.filter { it.expiresAt > now && it.value.isNotBlank() }
+        if (valid.none { it.name in sessionNames }) {
             throw Failure("登录没有成功，平台没有下发登录态")
         }
-        val header = cookies.entries.joinToString("; ") { (name, value) -> "$name=$value" }
+        val header = valid.joinToString("; ") { "${it.name}=${it.value}" }
         return AccountCredentialsParser.parseHeader(header).copy(
             deviceId = deviceId,
             installId = installId,
@@ -204,20 +229,15 @@ class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) 
         )
     }
 
-    private fun executeAuth(request: Request): JSONObject {
+    private fun executeAuth(request: Request): Pair<JSONObject, List<okhttp3.Cookie>> {
         diagnostics?.callStarted()
         return http.newCall(request).execute().use { response ->
             diagnostics?.response(response.code)
-            response.headers("Set-Cookie").forEach { line ->
-                val pair = line.substringBefore(';')
-                val name = pair.substringBefore('=').trim()
-                val value = pair.substringAfter('=', "").trim()
-                if (name.isNotEmpty() && value.isNotEmpty()) cookies[name] = value
-            }
             val text = cloudResponse(response)
             val parsed = runCatching { JSONObject(text) }.getOrNull()
             diagnostics?.parsed(parsed)
-            parsed ?: throw Failure("登录服务返回格式异常，请稍后重试")
+            val reply = parsed ?: throw Failure("登录服务返回格式异常，请稍后重试")
+            return@use reply to okhttp3.Cookie.parseAll(response.request.url, response.headers)
         }
     }
 
@@ -278,6 +298,13 @@ class PhoneLogin(http: OkHttpClient, val diagnostics: PhoneDiagnostics? = null) 
             ?.let { "$it（错误码 ${data.optInt("error_code")}）" }
 
     companion object {
+        private val sessionNames = setOf("sessionid", "sessionid_ss")
+        internal val limitedCodes = setOf(7, 1106, 1107)
+
+        private fun retryDelay(data: JSONObject, error: Int?): Int =
+            data.optInt("retry_time").takeIf { it > 0 }
+                ?: if (error == null || error in limitedCodes) 60 else 0
+
         /** 官方 App 的 passport 域是 `security.snssdk.com`；`is.snssdk.com` 上短信登录会被风控回 2046。 */
         private const val PASSPORT = "https://security.snssdk.com"
         /** login-lab 实测：24 = 登录验证码；1 / 3 是绑定 / 换绑手机号。 */

@@ -316,4 +316,123 @@ class PhoneLoginTest {
         assertEquals("444", credentials.installId)
         assertTrue(seen.any { it.first == "api5-normal-lq.fqnovel.com" && it.second.endsWith("/sms_login/") })
     }
+
+    // 所有响应由本地拦截器提供，任何未预期请求都直接失败。
+    private fun fixtureLogin(
+        diag: PhoneDiagnostics? = null,
+        response: (Request) -> Pair<String, List<String>>,
+    ): PhoneLogin {
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val (body, headers) = if (deviceRegister(request)) registered.second to emptyList()
+                else response(request)
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .apply { headers.forEach { addHeader("Set-Cookie", it) } }
+                .body(body.toResponseBody()).build()
+        }.build()
+        return PhoneLogin(http, diag)
+    }
+
+    private val successBody = """{"message":"success","data":{}}"""
+    private val testNumber = PhoneRegions.normalize("852", "5".repeat(8))
+
+    @Test
+    fun failedRegistrationIsNotCountedAsSend() {
+        val diag = PhoneDiagnostics(testNumber)
+        val login = PhoneLogin(client { request ->
+            check(deviceRegister(request))
+            throw java.net.SocketTimeoutException()
+        }, diag)
+        val error = runCatching { login.send(testNumber.formatted) }.exceptionOrNull()
+        assertTrue(error is java.net.SocketTimeoutException)
+        assertTrue(diag.report(error).contains("设备初始化 · 超时"))
+        assertFalse(diag.report(error).contains("发码"))
+    }
+
+    @Test
+    fun sendAndRegistrationHaveSeparateCounters() {
+        val diag = PhoneDiagnostics(testNumber)
+        diag.begin(PhoneDiagnostics.Step.REGISTER)
+        diag.networkRequest()
+        diag.begin(PhoneDiagnostics.Step.SEND)
+        diag.callStarted()
+        diag.networkRequest()
+        val report = diag.report(null)
+        assertTrue(report.contains("设备初始化已完成 · 网络请求 1 次"))
+        assertTrue(report.contains("本步调用 1 次 · 网络请求 1 次"))
+    }
+
+    @Test
+    fun staleFailedAndDeletedSessionsNeverCompleteLogin() {
+        for (headers in listOf(emptyList(), listOf("sessionid=temp", "sessionid=; Max-Age=0"),
+            listOf("sessionid_ss=old; Max-Age=0"))) {
+            var calls = 0
+            val login = fixtureLogin {
+                when (++calls) {
+                    1 -> successBody to listOf("sessionid=stale")
+                    2 -> """{"message":"error","data":{"error_code":1202}}""" to listOf("sessionid_ss=failed")
+                    3 -> successBody to headers
+                    else -> error("不应再次验码")
+                }
+            }
+            login.send(testNumber.formatted)
+            val first = runCatching { login.verify("1234") }.exceptionOrNull()
+            assertTrue(first is PhoneLogin.Failure && first.canRetryCode)
+            repeat(2) { assertTrue(runCatching { login.verify("5678") }.exceptionOrNull() is PhoneLogin.Failure) }
+            assertEquals(3, calls)
+            assertTrue(login.cookies.isEmpty())
+        }
+    }
+
+    @Test
+    fun retryUsesOnlySuccessfulCredentialsAndRoundTripsWithoutSecretsInLogs() {
+        var calls = 0
+        val login = fixtureLogin {
+            when (++calls) {
+                1 -> successBody to listOf("aux=keep", "obsolete=remove")
+                2 -> """{"message":"error","data":{"error_code":1102}}""" to listOf("sessionid=failed")
+                3 -> successBody to listOf("obsolete=; Max-Age=0", "sessionid_ss=fixture")
+                else -> error("不应重复验码")
+            }
+        }
+        login.send(testNumber.formatted)
+        assertTrue(runCatching { login.verify("1234") }.isFailure)
+        val result = login.verify("5678")
+        assertTrue(result.cookie == "aux=keep; sessionid_ss=fixture")
+        val restored = AccountCredentials.fromJson(result.toJson())
+        assertTrue(restored == result)
+        assertFalse(restored.toString().contains("fixture"))
+        assertTrue(runCatching { login.verify("5678") }.isFailure)
+        val cloud = CloudAccountClient(client { 503 to "{}" })
+        assertTrue(runCatching { cloud.profile(restored) }.exceptionOrNull() is java.io.IOException)
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun expiredAndLimitedCodesStopRetries() {
+        for (status in listOf(1, 1103, 1104, 1203, 7, 1106, 1107)) {
+            var calls = 0
+            val login = fixtureLogin {
+                if (++calls == 1) successBody to emptyList()
+                else """{"message":"error","data":{"error_code":$status}}""" to emptyList()
+            }
+            login.send(testNumber.formatted)
+            val error = runCatching { login.verify("1234") }.exceptionOrNull() as PhoneLogin.Failure
+            assertEquals(status, error.errorCode)
+            assertEquals(if (status in listOf(7, 1106, 1107)) 60 else 0, error.retrySeconds)
+            assertTrue(runCatching { login.verify("1234") }.isFailure)
+            assertEquals(2, calls)
+        }
+    }
+
+    @Test
+    fun internationalCooldownUsesServerDurationOrDefault() {
+        for (status in listOf(7, 1106, 1107)) for (seconds in listOf(0, 75, 7200)) {
+            val login = fixtureLogin {
+                """{"message":"error","data":{"error_code":$status,"retry_time":$seconds}}""" to emptyList()
+            }
+            val error = runCatching { login.send(testNumber.formatted) }.exceptionOrNull() as PhoneLogin.Failure
+            assertEquals(if (seconds == 0) 60 else seconds, error.retrySeconds)
+        }
+    }
 }
