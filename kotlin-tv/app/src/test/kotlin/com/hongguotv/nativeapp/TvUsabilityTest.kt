@@ -202,10 +202,10 @@ class TvUsabilityTest {
             assertTrue(selected.isSelected)
             assertTrue(selected.foreground is DetailProgressLine)
             assertTrue(rows.any { it.text == "跳转集数" })
-            val more = rows.first { it.text == "更多" }
+            val collect = rows.first { it.text == "收藏" }
             val secondary = rows.first { it.text == "加入本机收藏" }.parent as View
             assertEquals(View.GONE, secondary.visibility)
-            more.performClick()
+            collect.performClick()
             assertEquals(View.VISIBLE, secondary.visibility)
             activity.onBackPressed()
             assertEquals(View.GONE, secondary.visibility)
@@ -224,6 +224,40 @@ class TvUsabilityTest {
         } finally {
             controller.destroy()
         }
+    }
+
+    @Test
+    fun synopsisOnlyTakesFocusOnOverflowAndPagesWithinBounds() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        fun layout(view: View) {
+            view.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            view.layout(0, 0, 480, view.measuredHeight)
+        }
+        val short = DetailSynopsis(context, "一句话简介")
+        layout(short)
+        assertFalse(short.isFocusable)
+        val long = DetailSynopsis(context, (1..80).joinToString("\n") { "第 $it 行简介" })
+        layout(long)
+        assertTrue(long.isFocusable)
+        val initial = long.height
+        assertTrue(long.requestFocus())
+        long.performClick()
+        layout(long)
+        assertTrue(long.height > initial)
+        val reader = long.getChildAt(0) as android.widget.ScrollView
+        fun press(key: Int) = long.dispatchKeyEvent(android.view.KeyEvent(0, key))
+        assertTrue(press(android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+        assertTrue(reader.scrollY > 0)
+        assertTrue(press(android.view.KeyEvent.KEYCODE_DPAD_UP))
+        assertEquals(0, reader.scrollY)
+        repeat(40) { press(android.view.KeyEvent.KEYCODE_DPAD_DOWN) }
+        assertFalse(reader.canScrollVertically(1))
+        assertTrue(long.collapse())
+        layout(long)
+        assertEquals(initial, long.height)
+        assertEquals(0, reader.scrollY)
+        assertFalse(long.collapse())
     }
 
     @Test

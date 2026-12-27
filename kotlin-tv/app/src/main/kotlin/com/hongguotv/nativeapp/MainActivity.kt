@@ -346,7 +346,7 @@ class MainActivity : Activity() {
     private var detail: Detail? = null
     private var episodeIndex = 0
     private var group = 0
-    private var closeDetailMore: (() -> Boolean)? = null
+    private var collapseDetailAction: (() -> Boolean)? = null
     private var player: ExoPlayer? = null
     private var playerDecoderMode = DecoderMode.AUTO
     private var video: RemoteVideo? = null
@@ -669,7 +669,7 @@ class MainActivity : Activity() {
         continuousCatalog = null
         homeFeed?.close()
         homeFeed = null
-        closeDetailMore = null
+        collapseDetailAction = null
         relatedSection = null
         accountFavoriteButton = null
         homeScreen?.let { homePosition = it.capturePosition() }
@@ -2678,12 +2678,7 @@ class MainActivity : Activity() {
             }
         )
         val description = data.series.description.ifBlank { "选择剧集开始观看" }
-        val synopsis =
-            text(description, 14f, Color.rgb(202, 210, 222)).apply {
-                setLineSpacing(dp(3).toFloat(), 1f)
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-            }
+        val synopsis = DetailSynopsis(this, description)
         info.addView(synopsis)
         val actions = row()
         actions.setPadding(0, dp(12), 0, 0)
@@ -2710,23 +2705,23 @@ class MainActivity : Activity() {
             visibility = View.GONE
             setPadding(0, 0, 0, dp(10))
         }
-        lateinit var more: TextView
+        lateinit var collect: TextView
         lateinit var episodeTab: TextView
         lateinit var relatedTab: TextView
-        fun expand(show: Boolean) {
+        fun expandFavorites(show: Boolean) {
             secondary.visibility = if (show) View.VISIBLE else View.GONE
-            more.text = if (show) "收起" else "更多"
+            collect.text = if (show) "收藏 ︿" else "收藏"
             val target = if (show) accountFavoriteButton?.id ?: episodeTab.id else episodeTab.id
-            listOf(play, detailComments, more).forEach { it.nextFocusDownId = target }
+            listOf(play, detailComments, collect).forEach { it.nextFocusDownId = target }
             episodeTab.nextFocusUpId = if (show) target else play.id
             relatedTab.nextFocusUpId = episodeTab.nextFocusUpId
-            if (show) accountFavoriteButton?.requestFocus() else more.requestFocus()
+            if (show) accountFavoriteButton?.requestFocus() else collect.requestFocus()
         }
-        more = addButton(actions, "更多") { expand(secondary.visibility != View.VISIBLE) }
-        closeDetailMore = {
+        collect = addButton(actions, "收藏") { expandFavorites(secondary.visibility != View.VISIBLE) }
+        collapseDetailAction = {
             val expanded = secondary.visibility == View.VISIBLE
-            if (expanded) expand(false)
-            expanded
+            if (expanded) expandFavorites(false)
+            expanded || synopsis.collapse()
         }
         accountFavoriteButton =
             addButton(secondary, cloudAccount.favoriteActionLabel(data.series.id)) {
@@ -2746,10 +2741,6 @@ class MainActivity : Activity() {
                     )
                 favorite.text = if (saved) "已在本机收藏" else "加入本机收藏"
             }
-        lateinit var synopsisButton: TextView
-        synopsisButton = addButton(secondary, "完整简介") {
-            tvTools.info(data.series.title, description, synopsisButton)
-        }
         content.addView(hero)
         content.addView(secondary)
         val tabs = row()
@@ -2883,8 +2874,10 @@ class MainActivity : Activity() {
         play.setTypeface(null, Typeface.BOLD)
         play.setOnFocusChangeListener { _, focused -> paintPlay(focused) }
         paintPlay(false)
-        val primary = listOf(play, detailComments, more)
-        val secondaryActions = listOf(accountFavoriteButton!!, favorite, synopsisButton)
+        val primary = listOf(play, detailComments, collect)
+        synopsis.nextFocusDownId = play.id
+        primary.forEach { it.nextFocusUpId = synopsis.id }
+        val secondaryActions = listOf(accountFavoriteButton!!, favorite)
         secondaryActions.forEach { it.textSize = 13f }
         if (compact) (primary + secondaryActions).forEach {
             it.setPadding(dp(8), dp(6), dp(8), dp(6))
@@ -2901,7 +2894,7 @@ class MainActivity : Activity() {
         linkRow(listOf(episodeTab, relatedTab))
         primary.forEach { it.nextFocusDownId = episodeTab.id }
         secondaryActions.forEach {
-            it.nextFocusUpId = more.id
+            it.nextFocusUpId = collect.id
             it.nextFocusDownId = episodeTab.id
         }
         listOf(episodeTab, relatedTab).forEach { tab ->
@@ -3004,7 +2997,7 @@ class MainActivity : Activity() {
         updater.interrupt()
         social.reset()
         val data = detail ?: return
-        closeDetailMore = null
+        collapseDetailAction = null
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
         // 新的切集开始前先结束上一次接管遗留的旧会话，避免延迟停止项残留。
@@ -6209,7 +6202,7 @@ class MainActivity : Activity() {
                 else if (hud.visibility == View.VISIBLE && !playError) hidePlaybackOverlay()
                 else returnToDetail()
             "detail" -> {
-                if (closeDetailMore?.invoke() == true) return
+                if (collapseDetailAction?.invoke() == true) return
                 val previous = detailTrail.pollLast()
                 if (previous == null) showCatalog()
                 else {
