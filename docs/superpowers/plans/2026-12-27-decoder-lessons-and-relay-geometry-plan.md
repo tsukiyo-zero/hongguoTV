@@ -2,9 +2,9 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** 消除无尺寸解码失败记录对横屏剧集的全编码误杀，并把竖屏伴机输出高度降到 Sony BRAVIA ATV3 可硬解的安全域。
+**Goal:** 消除无尺寸解码失败记录对横屏剧集的全编码误杀，把竖屏伴机输出高度降到 Sony BRAVIA ATV3 可硬解的安全域，并让播放失败时仍可从外层设置开关伴机与重置能力记录。
 
-**Architecture:** 在 app 层把 `DecoderLessons` 改为「仅精确尺寸 + 24 小时内 2 次失败 + 24 小时过期」的持久化模型，并升级 `CodecCapabilities` 到 v2 存储；在 core 层把 `RelayGeometry` 竖屏上限由 1280 降到 1080，TV 端标签与伴机 ffmpeg 转码共用同一函数，无需协议改动。诊断补出解码模式与命中学习记录键。
+**Architecture:** 在 app 层把 `DecoderLessons` 改为「仅精确尺寸 + 24 小时内 2 次失败 + 24 小时过期」的持久化模型，并升级 `CodecCapabilities` 到 v2 存储；在 core 层把 `RelayGeometry` 竖屏上限由 1280 降到 1080，TV 端标签与伴机 ffmpeg 转码共用同一函数，无需协议改动；外层「设置 → 播放」复用伴机弹窗与抽出的重置函数。诊断补出解码模式与命中学习记录键。
 
 **Tech Stack:** Kotlin（JVM + Android）、JUnit 4、Gradle 8.14.3、Media3；分支 `fix-decoder-lessons-and-relay-geometry`。
 
@@ -393,7 +393,77 @@ git commit -m "feat: 诊断面板展示解码模式与生效的失败经验" -m 
 
 ---
 
-### Task 5: 文档同步与全量回归
+### Task 5: 外层设置入口（设置 → 播放）
+
+**Files:**
+- Modify: `kotlin-tv/app/src/main/kotlin/com/hongguotv/nativeapp/MainActivity.kt:2400-2432`
+- Modify: `kotlin-tv/app/src/main/kotlin/com/hongguotv/nativeapp/MainActivity.kt:5104-5258`
+- Modify: `kotlin-tv/app/src/main/kotlin/com/hongguotv/nativeapp/MainActivity.kt:5723-5800`
+
+说明：该项为 Activity UI 组装，无独立 JVM 单测；以编译、lint 与 Task 7 实机验收为准。
+
+**Step 1: 抽出重置函数并让伴机弹窗支持关闭回调**
+
+在 `MainActivity` 内新增（紧邻 `showRelaySettings`）：
+
+```kotlin
+/** 清除解码失败经验；设置页传入 null 时用 Toast 反馈，播放器内就地更新状态文本。 */
+private fun resetDecoderLessons(status: TextView? = null): Int {
+    val count = CodecCapabilities.learnedCount()
+    CodecCapabilities.resetLearned()
+    android.util.Log.i("HongguoTV", "Decoder capability lessons reset ($count entries)")
+    val message =
+        if (count > 0) "已清除 $count 条设备能力记录，重新按解码器实际能力选流"
+        else "暂无设备能力记录"
+    if (status != null) status.text = message
+    else Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    return count
+}
+```
+
+修改 `showRelaySettings(anchor: TextView)` 签名为 `showRelaySettings(anchor: TextView, onClosed: (() -> Unit)? = null)`，并在 `setOnDismissListener` 末尾追加 `onClosed?.invoke()`（原 `anchor.requestFocus()` 保留）。
+
+**Step 2: 在「设置 → 播放」分组增加两项**
+
+在 `settings(parent)` 的 `0 -> { ... }` 中「解码方式」块之后、「快进快退」之前插入：
+
+```kotlin
+lateinit var relayEntry: TextView
+relayEntry = setting("伴机代解码  ·  ${if (relayStore.enabled) "开" else "关"}") {
+    showRelaySettings(relayEntry) {
+        relayEntry.text = "伴机代解码  ·  ${if (relayStore.enabled) "开" else "关"}"
+    }
+}
+setting("重置设备能力记录") { resetDecoderLessons() }
+```
+
+`render()` 的 `entries` / `settingsRows` 自动包含新行，焦点导航无需改动。
+
+**Step 3: 播放器「播放设置」弹窗复用同一抽象**
+
+把 `MainActivity.kt:5789-5799` 的第 8 分支替换为：
+
+```kotlin
+8 -> resetDecoderLessons(playbackText)
+```
+
+其余分支不变。
+
+**Step 4: 运行回归确认通过**
+
+Run: `cd kotlin-tv && ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug`
+Expected: BUILD SUCCESSFUL
+
+**Step 5: 提交**
+
+```bash
+git add kotlin-tv/app/src/main/kotlin/com/hongguotv/nativeapp/MainActivity.kt
+git commit -m "feat: 在外层设置播放分组提供伴机与重置能力入口" -m "播放失败时无需进入播放器播放设置即可开关伴机、重置解码能力记录；两处复用同一弹窗与重置函数。"
+```
+
+---
+
+### Task 6: 文档同步与全量回归
 
 **Files:**
 - Modify: `kotlin-tv/README.md`
@@ -402,7 +472,7 @@ git commit -m "feat: 诊断面板展示解码模式与生效的失败经验" -m 
 
 **Step 1: 同步文档**
 
-- `kotlin-tv/README.md` 画质诊断段：补充「失败经验仅记录精确尺寸，24 小时内两次失败后生效并过期」与诊断行展示。
+- `kotlin-tv/README.md` 画质诊断段：补充「失败经验仅记录精确尺寸，24 小时内两次失败后生效并过期」、诊断行展示，以及「设置 → 播放」中的伴机与重置入口。
 - `kotlin-tv/PLAYBACK_STABILITY.md`：补充解码学习记录阈值/过期与竖屏伴机输出 608×1080 上限说明。
 - `relay/README.md`：如提及 720×1280 输出，全部改为 608×1080；无提及则不改。
 
@@ -423,12 +493,13 @@ git commit -m "docs: 同步解码学习记录与竖屏伴机输出说明" -m "�
 
 ---
 
-### Task 6: 实机验收清单（由用户操作，开发侧抓日志）
+### Task 7: 实机验收清单（由用户操作，开发侧抓日志）
 
 1. 打包 debug APK 交付，用户安装到电视 `192.168.6.161` 并重启本机伴机 1.1.7+（需重新构建伴机以应用 `RelayGeometry` 新上限）。
-2. 用户先点一次「重置解码学习记录」，再依次播放：两部横屏剧（14:58 样本）与《同学，你未来是我老公》第一集。
+2. 用户先点一次「设置 → 播放 → 重置设备能力记录」，再依次播放：两部横屏剧（14:58 样本）与《同学，你未来是我老公》第一集。
 3. 开发侧只读抓取 `logcat` 核对：
    - 横屏不再出现 `Skipped ... 1920x1080` / `1280x720`，走本机直连；
    - 竖屏仍拒绝直连 1080×1920（真实不支持），伴机显示 `输出 608×1080` 并出现 `Relay first frame`，无 `Relay decode failure (4003)`；
    - `Learned decoder failure` 仅出现精确尺寸键，无 sizeless 键。
-4. 验收通过后走正常 PR 流程合入 `main`，不直接 push 新功能到 `main`。
+4. 在播放失败的错误页按返回进入「设置 → 播放」，确认「伴机代解码」可打开弹窗并开关/保存、「重置设备能力记录」有 Toast 反馈。
+5. 验收通过后走正常 PR 流程合入 `main`，不直接 push 新功能到 `main`。

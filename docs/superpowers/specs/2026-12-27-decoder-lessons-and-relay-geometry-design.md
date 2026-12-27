@@ -17,6 +17,7 @@
 1. 杜绝无尺寸解码失败记录屏蔽整个编码；避免一次瞬态失败永久屏蔽某个尺寸。
 2. 把竖屏伴机输出高度收敛到电视 AVC 硬解安全域，使竖屏剧伴机可起播。
 3. 提供可截图的诊断信息，暴露解码模式、命中的学习记录键与伴机触发原因。
+4. 播放持续失败时仍能从最外层「设置 → 播放」开关伴机并重置设备能力记录，不依赖进入播放器内的播放设置弹窗。
 
 ## 非目标
 
@@ -68,6 +69,16 @@
 
 `relay/backend/src/main/kotlin/com/hongguotv/relay/Session.kt:132` 已直接复用 `RelayGeometry.outputSize()` 与 `FALLBACK_FILTER`，无需改动源码；但伴机 1.1.7 需重新构建并重启才能使用新上限。
 
+### 组件 5：外层设置入口（`MainActivity.kt`）
+
+问题：播放持续失败时错误页占住播放器，无法打开播放器内的「播放设置」弹窗去开关伴机或重置能力记录。
+
+- 在 `settings(parent)` 的「播放」分组（`MainActivity.kt:2400-2432`）「解码方式」之后增加两项：
+  - `伴机代解码  ·  开/关`：点击直接调用现有 `showRelaySettings(view)`，复用开关、地址、令牌、搜索伴机、扫码输入与测试连接；该弹窗关闭时刷新本行状态文案（给 `showRelaySettings` 增加可选 `onClosed: (() -> Unit)? = null` 参数，在 `setOnDismissListener` 中调用，保存或取消都会刷新，零耦合）。
+  - `重置设备能力记录`：调用抽出的 `resetDecoderLessons(status: TextView? = null)`，设置页无 `playbackText` 时用 Toast 反馈清除条数。
+- 抽出 `private fun resetDecoderLessons(status: TextView? = null): Int`：读 `CodecCapabilities.learnedCount()`、调用 `resetLearned()`、写 `HongguoTV` 日志、按 `status` 是否存在就地显示文案或 Toast，返回清除条数。播放器「播放设置」弹窗第 8 项（`MainActivity.kt:5789-5799`）改为调用该函数并传入 `playbackText`，行为保持不变。
+- 两项由 `render()` 的 `entries` / `settingsRows` 自动纳入焦点导航，无需额外焦点代码。
+
 ## 数据流
 
 1. **学习记录**：直连解码失败 → `playerFailure()` → `CodecCapabilities.learnFailure(codec, width, height, mode)` → 尺寸有效则累计次数，24 小时内第 2 次失败写入 v2 → 下次 `openStream()` 的 `supportsRendition` / `supportsTrack` 查 `fails()` → 仅精确命中该尺寸时跳过该档，无可用档时抛 `NoPlayableQualityException` → 伴机兜底。
@@ -86,7 +97,7 @@
 - 新增 `DecoderLessonsTest`：sizeless 拒绝、旧键过滤、2 次失败阈值、24 小时过期、按模式隔离、重置。
 - 更新 `RelayGeometryTest`：竖屏 1080×1920 / 1080×1924 / 1088×1920 / 720×1280 均输出 608×1080；576×1024 与 720×1080 无需缩放；横屏透传；非法尺寸返回 null。
 - 本地回归：`:core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug`，以及伴机模块构建检查。
-- 实机验收（由用户安装与操作）：两部横屏剧直连起播、不再出现 `Skipped ... 1920x1080`；《同学，你未来是我老公》第一集伴机输出 `608×1080` 并出现 `Relay first frame`；由开发侧抓 logcat 核对。
+- 实机验收（由用户安装与操作）：两部横屏剧直连起播、不再出现 `Skipped ... 1920x1080`；《同学，你未来是我老公》第一集伴机输出 `608×1080` 并出现 `Relay first frame`；播放失败时从「设置 → 播放」打开伴机设置并重置能力记录；由开发侧抓 logcat 核对。
 
 ## 交付与文档同步
 
