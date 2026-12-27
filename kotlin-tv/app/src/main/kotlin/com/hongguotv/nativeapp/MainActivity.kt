@@ -5267,8 +5267,13 @@ class MainActivity : Activity() {
             allowSlowRecovery = false
             recovery.reset()
         }
-        lastPlaybackFailure = playbackFailureSummary(problem, DecoderMode.read(decoderPrefs))
-        lastPlaybackDetail = diagnosticDetail(problem)
+        val failureDecoderMode = DecoderMode.read(decoderPrefs)
+        lastPlaybackFailure = playbackFailureSummary(problem, failureDecoderMode)
+        val decoderLine = QualityDiagnostics.decoderLine(
+            failureDecoderMode,
+            CodecCapabilities.activeLessonKeys(failureDecoderMode),
+        )
+        lastPlaybackDetail = listOfNotNull(diagnosticDetail(problem), decoderLine).joinToString(" · ").ifEmpty { null }
         retryPosition = currentPosition().coerceAtLeast(0)
         retryAutoplay = requestedAutoplay && !sleepStopped
         saveProgress()
@@ -5777,12 +5782,14 @@ class MainActivity : Activity() {
                                         }
                                         9 -> {
                                             val relay = relayCurrentHlsUrl.isNotBlank() || quality.startsWith("伴机转码")
+                                            val reportMode = DecoderMode.read(decoderPrefs)
                                             tvTools.showQualityReport(
                                                 QualityDiagnostics.snapshot(
                                                     player, if (relay) null else video, if (relay) null else currentTrack,
                                                     episodeIndex + 1, library.maxQuality, quality, library.frameMode.label,
-                                                    DecoderMode.describe(activeDecoder, DecoderMode.read(decoderPrefs)),
+                                                    DecoderMode.describe(activeDecoder, reportMode),
                                                     resources.displayMetrics, relay,
+                                                    CodecCapabilities.activeLessonKeys(reportMode),
                                                 ), more,
                                             )
                                         }

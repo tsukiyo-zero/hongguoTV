@@ -22,24 +22,31 @@ class DecoderModeTest {
     fun decodeFailuresAreRememberedOnlyForTheModeThatWasPlaying() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         val playback = context.getSharedPreferences("native-playback-v1", 0)
-        val stored = context.getSharedPreferences("native-decoder-lessons-v1", 0)
+        val legacy = context.getSharedPreferences("native-decoder-lessons-v1", 0)
+        val stored = context.getSharedPreferences("native-decoder-lessons-v2", 0)
         val storeField = CodecCapabilities::class.java.getDeclaredField("prefs").apply { isAccessible = true }
         fun reload() {
             storeField.set(CodecCapabilities, null)
             CodecCapabilities.init(context)
         }
-        stored.edit().putStringSet("failures", setOf("test-codec")).commit()
+        // 旧版无尺寸键在迁移时应被丢弃，不继续屏蔽任何编码
+        legacy.edit().putStringSet("failures", setOf("test-codec")).commit()
+        legacy.edit().putStringSet("failures-AUTO", setOf("test-codec")).commit()
         reload()
         try {
             DecoderMode.write(playback, DecoderMode.AUTO)
             assertTrue(CodecCapabilities.supports("test-codec", 1920, 1080))
+            // 窗口内累计两次失败才记忆，避免一次瞬态失败永久屏蔽
+            CodecCapabilities.learnFailure("test-codec", 1920, 1080, DecoderMode.HARDWARE)
             CodecCapabilities.learnFailure("test-codec", 1920, 1080, DecoderMode.HARDWARE)
 
             assertTrue(CodecCapabilities.supports("test-codec", 1920, 1080))
             DecoderMode.write(playback, DecoderMode.SOFTWARE)
             assertTrue(CodecCapabilities.supports("test-codec", 1920, 1080))
             DecoderMode.write(playback, DecoderMode.HARDWARE)
-            assertEquals(setOf("test-codec|1920|1080"), stored.getStringSet("failures-HARDWARE", null))
+            val saved = stored.getStringSet("failures-HARDWARE", null)
+            assertEquals(1, saved?.size)
+            assertTrue(saved!!.first().startsWith("test-codec|1920|1080|2|"))
             reload()
             assertFalse(CodecCapabilities.supports("test-codec", 1920, 1080))
             assertTrue(CodecCapabilities.supports("test-codec", 1280, 720))
