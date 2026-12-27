@@ -197,6 +197,34 @@ class MainActivity : Activity() {
     private val activityStarted = launchStarted
     private var homeContentLogged = false
     private lateinit var library: Library
+    private val perShow by lazy {
+        SeriesPlaybackSettings(getSharedPreferences("series-playback", Context.MODE_PRIVATE))
+    }
+    private val showSpeed get() = detail?.series?.id?.let(perShow::speed) ?: library.playbackSpeed
+    private val showFrame get() = detail?.series?.id?.let(perShow::frame) ?: library.frameMode
+    private var speedBadge: TextView? = null
+    private val holdSpeed = HoldSpeed(main, { togglePlayback() }, {
+        val p = player
+        if (p == null || !p.isPlaying || panel || playError || !foreground) false
+        else {
+            val speed = maxOf(showSpeed, perShow.boost)
+            p.setPlaybackSpeed(speed)
+            speedBadge = text("快放  " + PlaybackSpeed.label(speed), 17f).apply {
+                background = rounded(Color.argb(205, 11, 15, 21))
+                setPadding(dp(16), dp(6), dp(16), dp(6))
+                root.addView(this, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                    topMargin = dp(24)
+                })
+            }
+            syncMediaSession()
+            true
+        }
+    }, {
+        speedBadge?.let { root.removeView(it) }
+        speedBadge = null
+        player?.setPlaybackSpeed(showSpeed)
+        syncMediaSession()
+    })
     private var searchDraft: String? = null
     private var searchSuggestions: SearchSuggestionsView? = null
     private var tvSearchPanel: TvSearchPanel? = null
@@ -2402,6 +2430,15 @@ class MainActivity : Activity() {
                     qualityButton = setting("默认清晰度  ·  ${library.maxQuality}P") { showQualityPicker(qualityButton, false) }
                     lateinit var speed: TextView
                     speed = setting("默认倍速  ·  ${PlaybackSpeed.label(library.playbackSpeed)}") { showSpeedPicker(speed, false) }
+                    lateinit var boost: TextView
+                    fun boostLabel() = "长按确认倍速  ·  " + PlaybackSpeed.label(perShow.boost)
+                    boost = setting(boostLabel()) {
+                        val options = perShow.boostOptions
+                        tvTools.choose("长按确认倍速", options.map(PlaybackSpeed::label), boost, { choice ->
+                            perShow.boost = options[choice]
+                            boost.text = boostLabel()
+                        }, selected = options.indexOf(perShow.boost))
+                    }
                     lateinit var frame: TextView
                     frame = setting("画面模式  ·  ${library.frameMode.label}") { showFramePicker(frame, false) }
                     lateinit var decode: TextView
@@ -2928,7 +2965,7 @@ class MainActivity : Activity() {
         val keepRecoveryStatus = recovering || (screen == "player" && playError && index == episodeIndex)
         val reuse =
             screen == "player" && player != null && playerView != null && (!playError || recovering)
-        library.setWatched(data.series.id, false)
+        holdSpeed.cancel()
         val selectedIndex = index.coerceIn(0, data.episodes.lastIndex)
         val selectedEpisodeId = data.episodes[selectedIndex]
         val maxQuality = library.maxQuality
@@ -3038,6 +3075,7 @@ class MainActivity : Activity() {
         if (autoplay) sleepStopped = false
         screen = "player"
         episodeIndex = selectedIndex
+        if (reuse) playerView?.resizeMode = frameResizeMode()
         group = episodeIndex / 20
         panel = false
         playError = false
@@ -3223,7 +3261,7 @@ class MainActivity : Activity() {
                 currentTiers = opened.tiers
                 val p =
                     ensurePlayer()
-                p.setPlaybackSpeed(library.playbackSpeed)
+                p.setPlaybackSpeed(showSpeed)
                 val listener =
                     createDirectListener(
                         p = p,
@@ -3667,6 +3705,7 @@ class MainActivity : Activity() {
 
     /** 保留各播放来源的资源交接顺序，只统一下一集的界面和恢复状态。 */
     private fun resetQueuedPlayback(title: String, completed: Boolean) {
+        holdSpeed.cancel()
         relayCurrentCompleted = false
         readySince = android.os.SystemClock.elapsedRealtime()
         prefetchSchedule = PrefetchSchedule()
@@ -3705,19 +3744,7 @@ class MainActivity : Activity() {
                 completed,
                 System.currentTimeMillis(),
             )
-        library.save(old)
-        cloudAccount.upload(
-            CloudProgress(
-                old.series,
-                old.episodeId,
-                old.episodeIndex,
-                old.position,
-                old.duration,
-                old.updatedAt,
-            ),
-            data.episodes.size,
-            true,
-        )
+        persistPlayback(old, data.episodes.size, true)
         social.reset()
         episodeIndex = nextEpisode
         group = episodeIndex / 20
@@ -3881,19 +3908,7 @@ class MainActivity : Activity() {
                 completed,
                 System.currentTimeMillis(),
             )
-        library.save(old)
-        cloudAccount.upload(
-            CloudProgress(
-                old.series,
-                old.episodeId,
-                old.episodeIndex,
-                old.position,
-                old.duration,
-                old.updatedAt,
-            ),
-            data.episodes.size,
-            true,
-        )
+        persistPlayback(old, data.episodes.size, true)
         val previous = video
         val previousHttp = playbackHttp
         social.reset()
@@ -3949,19 +3964,7 @@ class MainActivity : Activity() {
                 completed,
                 System.currentTimeMillis(),
             )
-        library.save(old)
-        cloudAccount.upload(
-            CloudProgress(
-                old.series,
-                old.episodeId,
-                old.episodeIndex,
-                old.position,
-                old.duration,
-                old.updatedAt,
-            ),
-            data.episodes.size,
-            true,
-        )
+        persistPlayback(old, data.episodes.size, true)
         relaySession.replace(next.requestId, next.sessionId, next.host)
         advance.oldSessionId?.let { enqueueRelayStop(advance.oldHost, it) }
         relayCurrentHlsUrl = next.hlsUrl
@@ -4645,7 +4648,7 @@ class MainActivity : Activity() {
         p.seekTo(relativeTarget)
         p.prepare()
         // 倍速偏好对伴机源同样生效：此前切换伴机后会回落 1 倍速，需手动重按倍速。
-        p.setPlaybackSpeed(library.playbackSpeed)
+        p.setPlaybackSpeed(showSpeed)
         p.playWhenReady = foreground && requestedAutoplay && !pausedForLifecycle
         flushPendingRelayStop()
     }
@@ -5065,7 +5068,7 @@ class MainActivity : Activity() {
                                 val low = status?.let {
                                     relaySpeedWarning(
                                         it.speed.toFloat(),
-                                        library.playbackSpeed,
+                                        player?.playbackParameters?.speed ?: showSpeed,
                                         relaySlowCount + 1,
                                     )
                                 } == true
@@ -5519,6 +5522,7 @@ class MainActivity : Activity() {
     }
 
     private fun requestPlayback(play: Boolean) {
+        holdSpeed.cancel()
         if (switchingSeason) cancelNextSeason()
         requestedAutoplay = play
         pausedForLifecycle = !play
@@ -5591,7 +5595,7 @@ class MainActivity : Activity() {
             episodeIndex,
             relayEpisodePosition(relayBaseOffsetMs, p?.duration?.coerceAtLeast(0) ?: 0),
             currentPosition(),
-            library.playbackSpeed,
+            p?.playbackParameters?.speed ?: showSpeed,
             state,
             episodeIndex > 0,
             episodeIndex < data.episodes.lastIndex,
@@ -5599,6 +5603,7 @@ class MainActivity : Activity() {
     }
 
     private fun stopForSleep() {
+        holdSpeed.cancel()
         cancelNextSeason()
         sleepStopped = true
         requestedAutoplay = false
@@ -5638,24 +5643,31 @@ class MainActivity : Activity() {
     }
 
     private fun frameResizeMode() =
-        when (library.frameMode) {
+        when (showFrame) {
             VideoFrameMode.FIT -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
             VideoFrameMode.ZOOM -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             VideoFrameMode.FILL -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
         }
 
     private fun showFramePicker(anchor: TextView, inPlayer: Boolean) {
+        val id = if (inPlayer) detail?.series?.id ?: return else null
+        val modes = VideoFrameMode.entries
+        val labels = listOf("完整画面 · 保留比例与全部内容", "等比铺满 · 会裁掉部分画面与字幕", "拉伸铺满 · 画面比例会改变")
+        val selected = if (id == null) library.frameMode.ordinal else perShow.frame(id)?.ordinal ?: modes.size
         tvTools.choose(
-            "全局画面模式",
-            listOf("完整画面 · 保留比例与全部内容", "等比铺满 · 会裁掉部分画面与字幕", "拉伸铺满 · 画面比例会改变"),
+            if (inPlayer) "本剧画面模式" else "全局画面模式",
+            if (inPlayer) labels + "跟随全局 · ${library.frameMode.label}" else labels,
             anchor,
             { index ->
-                library.frameMode = VideoFrameMode.entries[index]
-                playerView?.resizeMode = frameResizeMode()
-                if (anchor.tag != "playback-settings")
-                    anchor.text = (if (inPlayer) "画面 " else "画面模式  ·  ") + library.frameMode.label
+                if (id == null) {
+                    library.frameMode = modes[index]
+                    anchor.text = "画面模式  ·  " + library.frameMode.label
+                } else {
+                    perShow.setFrame(id, modes.getOrNull(index))
+                    playerView?.resizeMode = frameResizeMode()
+                }
             },
-            selected = library.frameMode.ordinal,
+            selected = selected,
         )
     }
 
@@ -5725,9 +5737,9 @@ class MainActivity : Activity() {
                         "播放设置",
                         listOf(
                             decoderStatusLine(),
-                            "倍速 ${PlaybackSpeed.label(library.playbackSpeed)}",
+                            "倍速 ${PlaybackSpeed.label(showSpeed)}",
                             "清晰度 ${library.maxQuality}P",
-                            "画面 ${library.frameMode.label}",
+                            "画面 ${showFrame.label}",
                             "解码 ${DecoderMode.read(decoderPrefs).label}",
                             "定时 ${sleepTimer.label()}",
                             "伴机代解码 ${if (relayStore.enabled) "开" else "关"}",
@@ -5780,7 +5792,7 @@ class MainActivity : Activity() {
                                             tvTools.showQualityReport(
                                                 QualityDiagnostics.snapshot(
                                                     player, if (relay) null else video, if (relay) null else currentTrack,
-                                                    episodeIndex + 1, library.maxQuality, quality, library.frameMode.label,
+                                                    episodeIndex + 1, library.maxQuality, quality, showFrame.label,
                                                     DecoderMode.describe(activeDecoder, DecoderMode.read(decoderPrefs)),
                                                     resources.displayMetrics, relay,
                                                 ), more,
@@ -5832,13 +5844,28 @@ class MainActivity : Activity() {
 
     private fun showSpeedPicker(anchor: TextView, inPlayer: Boolean = true) {
         val speeds = PlaybackSpeed.options
-        tvTools.choose("全局默认倍速", speeds.map(PlaybackSpeed::label), anchor, { index ->
-            library.playbackSpeed = speeds[index]
-            if (inPlayer) player?.setPlaybackSpeed(library.playbackSpeed)
-            if (anchor.tag != "playback-settings")
-                anchor.text = (if (inPlayer) "倍速 " else "默认倍速  ·  ") + PlaybackSpeed.label(library.playbackSpeed)
-            if (inPlayer) { updatePlaybackText(); showHud() }
-        }, selected = speeds.indexOf(library.playbackSpeed))
+        val id = if (inPlayer) detail?.series?.id ?: return else null
+        val labels = speeds.map(PlaybackSpeed::label)
+        val selected = if (id == null) speeds.indexOf(library.playbackSpeed)
+            else perShow.speed(id)?.let(speeds::indexOf) ?: speeds.size
+        tvTools.choose(
+            if (inPlayer) "本剧倍速" else "全局默认倍速",
+            if (inPlayer) labels + "跟随全局 · ${PlaybackSpeed.label(library.playbackSpeed)}" else labels,
+            anchor,
+            { index ->
+                if (id == null) {
+                    library.playbackSpeed = speeds[index]
+                    anchor.text = "默认倍速  ·  " + PlaybackSpeed.label(library.playbackSpeed)
+                } else {
+                    perShow.setSpeed(id, speeds.getOrNull(index))
+                    player?.setPlaybackSpeed(showSpeed)
+                    updatePlaybackText()
+                    syncMediaSession()
+                    showHud()
+                }
+            },
+            selected = selected,
+        )
     }
 
     private fun showQualityPicker(anchor: TextView, inPlayer: Boolean) {
@@ -5928,6 +5955,16 @@ class MainActivity : Activity() {
                 completed || p.playbackState == Player.STATE_ENDED,
                 System.currentTimeMillis(),
             )
+        persistPlayback(progress, data.episodes.size, completed || !p.isPlaying || !foreground)
+    }
+
+    private fun persistPlayback(progress: WatchProgress, total: Int, force: Boolean) {
+        if (!progress.completed && progress.position < RESUME_GUARD_MS) {
+            val data = detail?.takeIf { it.series.id == progress.series.id }
+            val previous = data?.let { resolveResume(it).progress } ?: library.progress(progress.series.id)
+            if (keepResume(previous, progress)) return
+        }
+        library.setWatched(progress.series.id, false)
         library.save(progress)
         cloudAccount.upload(
             CloudProgress(
@@ -5938,8 +5975,8 @@ class MainActivity : Activity() {
                 progress.duration,
                 progress.updatedAt,
             ),
-            data.episodes.size,
-            completed || !p.isPlaying || !foreground,
+            total,
+            force,
         )
     }
 
@@ -6043,6 +6080,7 @@ class MainActivity : Activity() {
         preservedRelayReuse: ReusableRelayWait? = null,
         preserveAdoptedRelay: Boolean = false,
     ) {
+        holdSpeed.cancel()
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
         flushPendingRelayStop()
@@ -6166,7 +6204,14 @@ class MainActivity : Activity() {
         )
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) holdSpeed.cancel()
+        super.onWindowFocusChanged(hasFocus)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (screen == "player" && holdSpeed.dispatch(event,
+                !panel && !playError && playbackReady && player?.isPlaying == true)) return true
         if (navigation.enter(event, root)) return true
         if (screen == "player" && playbackKeys.dispatch(event, panel, playError)) return true
         return super.dispatchKeyEvent(event)
@@ -6240,6 +6285,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        holdSpeed.cancel()
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
         flushPendingRelayStop()
