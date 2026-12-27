@@ -13,14 +13,16 @@ import com.hongguotv.core.*
 internal class RankingScreen(
     private val activity: Activity,
     private val state: RankBrowserState,
-    private val nav: List<View>,
+    nav: List<View>,
     private val tools: TvTools,
     private val cover: (ImageView, String) -> Unit,
     private val open: (Series) -> Unit,
     private val more: (Series, View) -> Unit,
     private val load: (RankBoard, ((RankSnapshot?, String?) -> Unit)) -> Unit,
 ) : LinearLayout(activity) {
+    private val nav = nav.toList()
     var progressLabel: (Series) -> String = { "" }
+    private val initialSelection = state.selectedId
     private val controls = mutableListOf<TextView>()
     private val subtitle = label("", 12f, TvStyle.muted)
     private val body = LinearLayout(activity).apply { orientation = VERTICAL }
@@ -47,6 +49,7 @@ internal class RankingScreen(
             id = View.generateViewId()
             isFocusable = true
             isClickable = true
+            focusOnPress()
             gravity = Gravity.CENTER
             setPadding(dp(15), dp(10), dp(15), dp(10))
             minHeight = dp(42)
@@ -55,7 +58,7 @@ internal class RankingScreen(
                 background = TvStyle.card(activity, hasFocus(), isSelected)
             }
             setOnFocusChangeListener { _, _ -> paint() }
-            setOnClickListener { action() }
+            setOnClickListener { requestFocus(); action() }
             paint()
         }
 
@@ -101,14 +104,29 @@ internal class RankingScreen(
             v.nextFocusLeftId = controls.getOrNull(i - 1)?.id ?: v.id
             v.nextFocusRightId = controls.getOrNull(i + 1)?.id ?: v.id
         }
-        nav.forEach { it.nextFocusDownId = controls[state.board.ordinal].id }
         addView(bar)
         addView(body, params(-1, 0).apply { weight = 1f })
         markControls()
         render()
     }
 
+    private val receiveRefresh = ::showRefresh
+
+    override fun onDetachedFromWindow() {
+        if (state.onRefreshFinished === receiveRefresh) state.onRefreshFinished = null
+        browser?.close()
+        super.onDetachedFromWindow()
+    }
+
+    fun back(): Boolean {
+        if (nav.any { it.hasFocus() }) return false
+        if (controls.any { it.hasFocus() }) nav[2].requestFocus()
+        else controls[state.board.ordinal].requestFocus()
+        return true
+    }
+
     private fun markControls() {
+        nav.forEach { it.nextFocusDownId = controls[state.board.ordinal].id }
         RankBoard.entries.forEachIndexed { i, b ->
             controls[i].isSelected = state.board == b
             controls[i].text = b.label + if (state.isRefreshing(b)) " …" else ""
@@ -119,10 +137,24 @@ internal class RankingScreen(
     }
 
     fun start(force: Boolean, focusNav: Boolean) {
+        state.onRefreshFinished = receiveRefresh
         if (focusNav) nav[2].requestFocus() else controls[state.board.ordinal].requestFocus()
         // 进入页面时 TTL 内的缓存直接展示；是否续期由状态机判断，不做模态等待。
         maybeRefresh(state.board, force = force && !state.isFresh(state.board))
-        if (!state.isRefreshing(state.board) && !focusNav && state.selectedId.isNotEmpty()) browser?.enter()
+        if (!focusNav && initialSelection.isNotEmpty()) {
+            val grid = browser?.grid ?: return
+            // 触摸模式下网格可能在获得焦点时重置选中项，按作品 ID 恢复。
+            val index = state.snapshots[state.board]?.filtered(state.topic)
+                ?.indexOfFirst { it.id == initialSelection } ?: -1
+            grid.requestFocusFromTouch()
+            if (index >= 0) {
+                grid.setSelection(index)
+                grid.post {
+                    if (browser?.grid === grid && grid.hasFocus() && grid.selectedItemPosition != index)
+                        grid.setSelection(index)
+                }
+            }
+        }
     }
 
     /** 单一入口：按 TTL 决定是否拉取当前/目标榜单；同榜在途自动去重，跨榜并行。 */
@@ -137,28 +169,30 @@ internal class RankingScreen(
             refreshButton.text = "读取中…"
             render()
         }
-        load(target) { snapshot, error ->
-            state.endRefresh(target, snapshot)
-            markControls()
-            if (target != state.board) return@load // 其他榜的后台完成只更新按钮状态
-            refreshButton.text = "刷新"
-            if (snapshot != null) {
-                if (state.topic !in snapshot.topics) state.topic = ""
-                render()
-            } else {
-                render()
-                if (state.snapshots[target] == null) {
-                    body.removeAllViews()
-                    body.addView(
-                        label("暂时无法读取榜单，请按右上方刷新重试", 17f, TvStyle.muted).apply {
-                            setPadding(dp(16), dp(30), 0, 0)
-                        }
-                    )
-                }
-                subtitle.text =
-                    if (state.snapshots[target] != null) "本次更新失败，保留上次榜单 · ${error.orEmpty()}"
-                    else "读取失败 · ${error.orEmpty()} · 按右上方刷新重试"
+        // 在途任务只更新共享状态，由完成时仍在展示的页面接收结果。
+        val owner = state
+        load(target) { snapshot, error -> owner.endRefresh(target, snapshot, error) }
+    }
+
+    private fun showRefresh(target: RankBoard, snapshot: RankSnapshot?, error: String?) {
+        markControls()
+        if (target != state.board) return // 其他榜的后台完成只更新按钮状态
+        refreshButton.text = "刷新"
+        if (snapshot != null) {
+            render()
+        } else {
+            render()
+            if (state.snapshots[target] == null) {
+                body.removeAllViews()
+                body.addView(
+                    label("暂时无法读取榜单，请按右上方刷新重试", 17f, TvStyle.muted).apply {
+                        setPadding(dp(16), dp(30), 0, 0)
+                    }
+                )
             }
+            subtitle.text =
+                if (state.snapshots[target] != null) "本次更新失败，保留上次榜单 · ${error.orEmpty()}"
+                else "读取失败 · ${error.orEmpty()} · 按右上方刷新重试"
         }
     }
 
@@ -196,6 +230,7 @@ internal class RankingScreen(
         val all = snapshot?.filtered(state.topic).orEmpty()
         subtitle.text = if (snapshot != null && state.isRefreshing(state.board)) "正在后台更新…" else ""
         if (all.isEmpty()) {
+            if (enterRows) controls[state.board.ordinal].requestFocus()
             browser = null
             body.addView(
                 label(

@@ -85,7 +85,7 @@ data class Series(
     }
 }
 
-data class Detail(val series: Series, val episodes: List<String>)
+data class Detail(val series: Series, val episodes: List<String>, val castRecord: String = "")
 
 data class RankPosition(val rank: Int?, val heat: String, val metrics: String = "")
 
@@ -796,12 +796,35 @@ constructor(
     fun detail(series: Series): Detail {
         val id = series.id
         require(VidFormat.isValid(id))
-        val directory = appDirectoryEpisodes(id)
+        var record = ""
+        val directory = appDirectoryEpisodes(id) { record = it }
         return resolveDetail(series, directory) {
             router("$site/detail?series_id=$id")
                 .optJSONObject("detail_page")
                 ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
-        }
+        }.copy(castRecord = record)
+    }
+
+    private val castCache = CastCache<List<CastMember>>(20, clock)
+    private val profileCache = CastCache<ActorProfile>(5, clock)
+
+    fun cast(detail: Detail): List<CastMember> {
+        val roles = CastParser.roles(detail.castRecord)
+        if (roles.isNotEmpty()) return roles
+        val id = detail.series.id
+        require(VidFormat.isValid(id))
+        castCache.get(id)?.let { return it }
+        val page = router("$site/detail?series_id=$id").getJSONObject("detail_page").getJSONObject("seriesDetail")
+        return CastParser.actors(page).also { if (it.isNotEmpty()) castCache.put(id, it) }
+    }
+
+    fun cachedActorProfile(id: String) = profileCache.get(id)
+
+    fun actorProfile(id: String): ActorProfile {
+        require(CastParser.actorId.matches(id))
+        profileCache.get(id)?.let { return it }
+        val page = router("$site/character/$id").getJSONObject("character_(id)/page")
+        return CastParser.profile(page, id, ::card).also { if (it.works.isNotEmpty()) profileCache.put(id, it) }
     }
 
     internal fun resolveDetail(series: Series, directory: List<String>, web: () -> JSONObject): Detail {
@@ -830,7 +853,7 @@ constructor(
      * 返回 `data.item_data_list[].item_id`（数字分集 id），是当前唯一完整且可播放的分集来源。
      * 失败时返回空列表，由调用方回退到网页详情。
      */
-    private fun appDirectoryEpisodes(seriesId: String): List<String> =
+    private fun appDirectoryEpisodes(seriesId: String, record: (String) -> Unit): List<String> =
         try {
             val profile = playbackSession.profile(http)
             val ticket = System.currentTimeMillis()
@@ -871,6 +894,7 @@ constructor(
                 val text = response.body?.string().orEmpty()
                 if (text.isBlank()) return emptyList()
                 val root = runCatching { JSONObject(text) }.getOrNull() ?: return emptyList()
+                record(root.optJSONObject("data")?.optJSONObject("book_info")?.str("record_info").orEmpty())
                 val list = root.optJSONObject("data")?.optJSONArray("item_data_list") ?: return emptyList()
                 (0 until list.length())
                     // 任一集缺失都不能跳过，否则后续集号和续播位置会错位。

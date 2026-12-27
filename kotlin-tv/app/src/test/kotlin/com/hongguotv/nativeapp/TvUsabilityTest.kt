@@ -1,5 +1,6 @@
 package com.hongguotv.nativeapp
 
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -31,6 +32,168 @@ class TvUsabilityTest {
     private fun texts(view: View): List<TextView> =
         if (view is ViewGroup) (0 until view.childCount).flatMap { texts(view.getChildAt(it)) }
         else if (view is TextView) listOf(view) else emptyList()
+
+    @Test
+    fun singlePointerTapFocusesAndOpensCardOnce() {
+        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        try {
+            val context = controller.get()
+            val tab = View(context).apply { id = View.generateViewId() }
+            val opened = mutableListOf<Int>()
+            val strip = CastStrip(context, listOf(CastTile("甲", "", ""), CastTile("乙", "", "")),
+                listOf(tab), false, { _, _ -> }, 0, {}, { opened.add(it) })
+            context.setContentView(strip)
+            strip.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(540, View.MeasureSpec.EXACTLY))
+            strip.layout(0, 0, 960, 540)
+            strip.focusCurrent()
+            val second = strip.findViewById<View>(strip.findViewById<View>(tab.nextFocusDownId).nextFocusRightId)
+            for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                val event = android.view.MotionEvent.obtain(0, 1, action, 20f, 20f, 0)
+                second.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            ShadowLooper.idleMainLooper()
+            assertTrue(second.hasFocus())
+            assertEquals(listOf(1), opened)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun castLastPageReturnsToPreviousCard() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val tab = View(context).apply { id = View.generateViewId() }
+        val tiles = (1..7).map { CastTile("演员$it", "", "") }
+        val strip = CastStrip(context, tiles, listOf(tab), false, { _, _ -> }, 5, {}, {})
+        strip.focusCurrent()
+        fun move(key: Int) {
+            strip.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(540, View.MeasureSpec.AT_MOST))
+            strip.layout(0, 0, strip.measuredWidth, strip.measuredHeight)
+            val card = strip.findViewById<View>(tab.nextFocusDownId)
+            assertTrue("焦点应在卡片上", card.isFocused)
+            assertTrue(card.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)))
+            assertTrue(strip.findViewById<View>(tab.nextFocusDownId).hasFocus())
+        }
+        move(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertTrue(texts(strip).any { it.text == "演员7" })
+        move(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertTrue((texts(strip).single { it.text == "演员6" }.parent as View).hasFocus())
+    }
+
+    @Test
+    fun castRestoresFocusAndHidesSpoilers() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        val activity = controller.get()
+        try {
+            val library = get(activity, "library") as Library
+            (get(library, "loader") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
+            val account = get(activity, "cloudAccount") as AccountController
+            (get(account, "worker") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
+            ShadowLooper.idleMainLooper()
+            set(activity, "foreground", true)
+            var now = 0L
+            set(activity, "repository", ContentRepository(OkHttpClient.Builder().addInterceptor { chain ->
+                val data = when (chain.request().url.encodedPath) {
+                    "/detail" -> """{"detail_page":{"seriesDetail":{"celebrities":[{"nickname":"演员甲","celebrity_id":"123"}]}}}"""
+                    "/character/123" -> if (now > 900_000L)
+                        """{"character_(id)/page":{"person_id":"123","videoList":[{"series_id":"111","series_title":"测试"},{"series_id":"222","series_title":"作品甲"}]}}"""
+                    else """{"character_(id)/page":{"person_id":"123","videoList":[{"series_id":"222","series_title":"作品甲"},{"series_id":"111","series_title":"测试"}]}}"""
+                    else -> "{}"
+                }
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                    .body(("_ROUTER_DATA = {\"loaderData\":" + data + "}").toResponseBody()).build()
+            }.build(), { now }))
+            val root = activity.findViewById<View>(android.R.id.content)
+            fun awaitCast() {
+                val job = activity.javaClass.getDeclaredMethod("getCastWork").apply { isAccessible = true }
+                    .invoke(activity) as PageWork
+                checkNotNull(job.workJob).get(5, TimeUnit.SECONDS)
+                ShadowLooper.idleMainLooper()
+            }
+            fun show(record: String, label: String): View {
+                set(activity, "detail", Detail(Series("111", "测试"), listOf("1"), record))
+                activity.javaClass.getDeclaredMethod("showDetail", Boolean::class.javaPrimitiveType)
+                    .apply { isAccessible = true }.invoke(activity, false)
+                ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS)
+                awaitCast()
+                val tab = texts(root).single { it.text == label }
+                tab.performClick()
+                return root.findViewById<View>(tab.nextFocusDownId).apply { requestFocus() }
+            }
+            fun resumePage() {
+                set(activity, "initialCatalogPending", false)
+                for (name in listOf("onStop", "onResume")) {
+                    activity.javaClass.getDeclaredMethod(name).apply { isAccessible = true }.invoke(activity)
+                }
+            }
+            val intro = "秘密结局\\n".repeat(40)
+            val role = show("""{"actor_info":[{"role":"小雨","role_intro":"$intro"},{"role":"小明","role_intro":"另一段剧情"}]}""", "角色图鉴")
+            assertFalse(texts(root).any { it.text.contains("秘密结局") })
+            role.performClick()
+            val reader = texts(root).single { it.text.contains("秘密结局") }.parent as android.widget.ScrollView
+            reader.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(106, View.MeasureSpec.EXACTLY))
+            reader.layout(0, 0, 320, 106)
+            assertFalse(reader.isFocusable)
+            assertTrue(role.hasFocus())
+            role.measure(View.MeasureSpec.makeMeasureSpec(140, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(160, View.MeasureSpec.EXACTLY))
+            role.layout(0, 0, 140, 160)
+            assertTrue("长简介应超出阅读区", reader.getChildAt(0).height > reader.height)
+            repeat(100) {
+                role.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN))
+            }
+            assertTrue(reader.scrollY > 0)
+            assertFalse(reader.canScrollVertically(1))
+            role.performClick()
+            assertFalse(texts(root).any { it.text.contains("秘密结局") })
+            assertTrue(role.hasFocus())
+            assertEquals("detail", get(activity, "screen"))
+            role.performClick()
+            val nextRole = root.findViewById<View>(role.nextFocusRightId)
+            nextRole.requestFocus()
+            assertFalse(texts(root).any { it.text.contains("秘密结局") })
+            nextRole.performClick()
+            assertTrue(texts(root).any { it.text.contains("另一段剧情") })
+            resumePage()
+            assertFalse(texts(root).any { it.text.contains("秘密结局") })
+            val restoredRole = texts(root).single { it.text == "小明" }.parent as View
+            assertTrue(restoredRole.hasFocus())
+            assertFalse(texts(root).any { it.text.contains("另一段剧情") })
+            restoredRole.performClick()
+            activity.onBackPressed()
+            assertEquals("catalog", get(activity, "screen"))
+            show("", "演员阵容").performClick()
+            awaitCast()
+            assertTrue(texts(root).any { it.text == "作品甲" })
+            val hot = texts(root).single { it.text == "最热作品" }
+            val down = android.view.MotionEvent.obtain(0, 1, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0)
+            hot.dispatchTouchEvent(down)
+            down.recycle()
+            assertTrue(hot.hasFocus())
+            hot.performClick()
+            (texts(root).single { it.text == "作品甲" }.parent as View).performClick()
+            resumePage()
+            now = 900_001L
+            activity.onBackPressed()
+            awaitCast()
+            assertEquals("测试", texts(root).first { it.text == "作品甲" || it.text == "测试" }.text)
+            assertTrue(texts(root).single { it.text == "最热作品" }.isSelected)
+            assertTrue((texts(root).single { it.text == "作品甲" }.parent as View).hasFocus())
+            activity.onBackPressed()
+            val actor = texts(root).single { it.text == "演员甲" }.parent as View
+            assertTrue(actor.hasFocus())
+            actor.performClick()
+            (texts(root).single { it.text == "当前剧集" }.parent as View).performClick()
+            assertTrue(texts(root).single { it.text == "选集" }.isSelected)
+            assertTrue(texts(root).any { it.hasFocus() && it.text.startsWith("1") })
+        } finally {
+            controller.destroy()
+        }
+    }
 
     @Test
     fun nextSeasonBannerDoesNotOpenDialogAndIsRemovedOnCancelAndBackground() {
@@ -213,8 +376,9 @@ class TvUsabilityTest {
             assertEquals(toggle.id, comments.nextFocusRightId)
             toggle.performClick()
             assertEquals("收起简介", toggle.text)
-            activity.onBackPressed()
+            toggle.performClick()
             assertEquals("完整简介", toggle.text)
+            assertTrue(toggle.hasFocus())
             val episodes = rows.first { it.text == "选集" }
             val related = rows.first { it.text == "其他季与相关作品" }
             assertEquals(episodes.id, local.nextFocusDownId)
@@ -227,13 +391,17 @@ class TvUsabilityTest {
             assertEquals(View.VISIBLE, grid.visibility)
             assertTrue(episodes.isSelected)
             assertEquals("detail", get(activity, "screen"))
+            toggle.performClick()
+            assertEquals("收起简介", toggle.text)
+            activity.onBackPressed()
+            assertEquals("catalog", get(activity, "screen"))
         } finally {
             controller.destroy()
         }
     }
 
     @Test
-    fun collapseRestoresSynopsisFocusAfterLayoutForClickAndBack() {
+    fun confirmRestoresSynopsisFocusAfterLayout() {
         val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
         try {
             val activity = controller.get()
@@ -254,7 +422,8 @@ class TvUsabilityTest {
             repeat(2) {
                 toggle.performClick()
                 layout()
-                if (it == 0) toggle.performClick() else assertTrue(synopsis.collapse())
+                toggle.performClick()
+                assertEquals("完整简介", toggle.text)
                 layout()
                 assertTrue(back.requestFocus())
                 column.viewTreeObserver.dispatchOnPreDraw()
@@ -302,12 +471,13 @@ class TvUsabilityTest {
         repeat(40) { press(android.view.KeyEvent.KEYCODE_DPAD_DOWN) }
         assertFalse(reader.canScrollVertically(1))
         assertFalse(press(android.view.KeyEvent.KEYCODE_DPAD_DOWN))
-        assertTrue(long.collapse())
+        toggle.performClick()
+        assertEquals("完整简介", toggle.text)
         assertTrue(toggle.hasFocus())
         layout(long)
         assertEquals(initial, long.height)
         assertEquals(0, reader.scrollY)
-        assertFalse(long.collapse())
+        assertFalse(press(KeyEvent.KEYCODE_DPAD_DOWN))
     }
 
     @Test

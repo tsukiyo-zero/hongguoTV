@@ -35,6 +35,77 @@ class RankingScreenTest {
     }
 
     @Test
+    fun reopenedRankingReceivesPendingResultOnce() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        try {
+            val state = RankBrowserState()
+            var calls = 0
+            lateinit var finish: (RankSnapshot?, String?) -> Unit
+            fun open(): RankingScreen {
+                val screen = RankingScreen(activity, state, List(3) { TextView(activity) }, TvTools(activity),
+                    { _, _ -> }, {}, { _, _ -> }, { _, done -> calls++; finish = done })
+                activity.setContentView(screen)
+                screen.start(false, false)
+                layout(screen)
+                return screen
+            }
+            val first = open()
+            val second = open()
+            assertEquals(1, calls)
+            finish(RankSnapshot(state.board, listOf(Series("321", "已完成")), ComicRanking(emptyMap(), 1, "")), null)
+            layout(second)
+            assertNotNull(second.findViewWithTag<View>("321"))
+            assertNull(first.findViewWithTag<View>("321"))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun boardSwitchAndRefreshPreserveBackSteps() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val tools = TvTools(activity)
+        try {
+            val state = RankBrowserState()
+            val nav = (0..2).map { TextView(activity).apply {
+                id = View.generateViewId()
+                isFocusableInTouchMode = true
+            } }
+            val board = RankBoard.entries[1]
+            var finish: ((RankSnapshot?, String?) -> Unit)? = null
+            val screen = RankingScreen(activity, state, nav, tools, { _, _ -> }, {}, { _, _ -> },
+                { _, done -> finish = done })
+            val root = FrameLayout(activity)
+            nav.forEach { root.addView(it) }
+            root.addView(screen)
+            activity.setContentView(root)
+            screen.start(false, true)
+            layout(root)
+            val control = controlButtons(screen)[1]
+            control.performClick()
+            assertTrue(control.hasFocus())
+            assertEquals(control.id, nav[2].nextFocusDownId)
+            val items = listOf(Series("1", "作品"))
+            finish!!(RankSnapshot(board, items, ComicRanking(emptyMap(), 1, "")), null)
+            layout(root)
+            assertTrue(control.hasFocus())
+            val list = views(screen).filterIsInstance<ContinuousCatalogView>().single()
+            list.enter()
+            assertTrue(list.grid.hasFocus())
+            assertTrue(screen.back())
+            assertTrue(control.hasFocus())
+            assertTrue(screen.back())
+            assertTrue(nav[2].hasFocus())
+            assertFalse(screen.back())
+        } finally {
+            tools.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun posterGridKeepsSourceRanksAndRestoresDetailSelection() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()

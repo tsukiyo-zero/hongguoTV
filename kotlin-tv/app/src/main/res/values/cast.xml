@@ -1,0 +1,4 @@
+<resources>
+    <string name="cast_range">‹  %1$d–%2$d / %3$d  ›    左右切换</string>
+    <string name="cast_intro">%1$s  ·  %2$s</string>
+</resources>
