@@ -9,6 +9,7 @@ import android.text.TextUtils
 import android.view.KeyEvent
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.OneShotPreDrawListener
 
 /** 正文不参与焦点导航，展开、翻页和收起都在第一排的简介按钮上完成。 */
 internal class DetailSynopsis(context: Context, description: String) : ScrollView(context) {
@@ -80,6 +81,15 @@ internal class DetailSynopsis(context: Context, description: String) : ScrollVie
         body.ellipsize = TextUtils.TruncateAt.END
         toggle.text = "完整简介"
         toggle.requestFocus()
+        // 正文缩短后外层滚动容器可能重新分配焦点，等布局完成再定位按钮。
+        if (toggle.isAttachedToWindow) {
+            OneShotPreDrawListener.add(toggle) {
+                if (!expanded && toggle.isShown) {
+                    toggle.requestFocus()
+                    toggle.requestRectangleOnScreen(Rect(0, 0, toggle.width, toggle.height), true)
+                }
+            }
+        }
         return true
     }
 }

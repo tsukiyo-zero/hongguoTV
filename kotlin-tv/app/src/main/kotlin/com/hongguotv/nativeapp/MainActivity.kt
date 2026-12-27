@@ -2267,17 +2267,22 @@ class MainActivity : Activity() {
             cloudAccount.refreshFavorites()
             return
         }
-        val add = !cloudAccount.accountFavorite(series.id)
+        fun update(add: Boolean) {
+            cloudAccount.changeFavorite(series, add) { message ->
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        }
+        if (!cloudAccount.accountFavorite(series.id)) {
+            update(true)
+            return
+        }
         val scope = cloudAccount.historyScope
         tvTools.confirm(
-            if (add) "加入账户收藏" else "取消账户收藏",
-            "${if(add) "将《${series.title}》加入" else "将《${series.title}》从"}${cloudAccount.accountLabel}的红果收藏${if(add) "，手机端也会同步显示" else "中移除"}。本机收藏保持独立。",
+            "取消账户收藏",
+            "将《${series.title}》从${cloudAccount.accountLabel}的红果收藏中移除。本机收藏保持独立。",
             anchor,
         ) {
-            if (scope != cloudAccount.historyScope || !cloudAccount.signedIn) return@confirm
-            cloudAccount.changeFavorite(series, add) { message ->
-                tvTools.info("账户收藏", message, anchor)
-            }
+            if (scope == cloudAccount.historyScope && cloudAccount.signedIn) update(false)
         }
     }
 

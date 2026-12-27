@@ -233,6 +233,42 @@ class TvUsabilityTest {
     }
 
     @Test
+    fun collapseRestoresSynopsisFocusAfterLayoutForClickAndBack() {
+        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val column = android.widget.LinearLayout(activity).apply { orientation = android.widget.LinearLayout.VERTICAL }
+            val back = TextView(activity).apply { isFocusableInTouchMode = true }
+            val toggle = TextView(activity).apply { isFocusableInTouchMode = true }
+            val synopsis = DetailSynopsis(activity, "长简介\n".repeat(60))
+            synopsis.bind(toggle)
+            column.addView(back)
+            column.addView(synopsis)
+            column.addView(toggle)
+            activity.setContentView(android.widget.ScrollView(activity).apply { addView(column) })
+            fun layout() {
+                column.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY), 0)
+                column.layout(0, 0, 480, column.measuredHeight)
+            }
+            layout()
+            repeat(2) {
+                toggle.performClick()
+                layout()
+                if (it == 0) toggle.performClick() else assertTrue(synopsis.collapse())
+                layout()
+                assertTrue(back.requestFocus())
+                column.viewTreeObserver.dispatchOnPreDraw()
+                assertTrue(toggle.hasFocus())
+                assertTrue(back.requestFocus())
+                column.viewTreeObserver.dispatchOnPreDraw()
+                assertTrue(back.hasFocus())
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun synopsisPagesFromSeparateButtonWithoutTakingFocus() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         fun layout(view: View) {
