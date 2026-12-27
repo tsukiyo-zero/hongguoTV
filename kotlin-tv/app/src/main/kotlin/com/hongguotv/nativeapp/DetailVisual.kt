@@ -26,11 +26,20 @@ internal object DetailVisual {
     internal fun dominant(pixels: IntArray): Int {
         val weights = FloatArray(12)
         val hsv = FloatArray(3)
-        for (pixel in pixels) {
+        for ((index, pixel) in pixels.withIndex()) {
             if (Color.alpha(pixel) < 160) continue
             Color.colorToHSV(pixel, hsv)
             if (hsv[1] < .16f || hsv[2] < .15f) continue
-            weights[((hsv[0] + 15) / 30).toInt() % 12] += hsv[1] * hsv[2]
+            // 边缘更接近海报周围的背景，逐层降低权重，仍保留中央主体的颜色。
+            val x = index % SIDE
+            val y = index / SIDE
+            val edge = minOf(minOf(x, SIDE - 1 - x), minOf(y, SIDE - 1 - y))
+            val weight = when (edge) {
+                0, 1 -> 3f
+                2 -> 2f
+                else -> 1f
+            }
+            weights[((hsv[0] + 15) / 30).toInt() % 12] += hsv[1] * hsv[2] * weight
         }
         val bucket = weights.indices.maxByOrNull { weights[it] } ?: 0
         if (weights[bucket] == 0f) return Color.rgb(39, 61, 88)

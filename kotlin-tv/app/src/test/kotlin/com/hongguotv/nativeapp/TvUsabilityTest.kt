@@ -311,6 +311,21 @@ class TvUsabilityTest {
     }
 
     @Test
+    fun detailThemePrefersColoredEdgesAndFallsBackToCenter() {
+        val red = android.graphics.Color.RED
+        val blue = android.graphics.Color.BLUE
+        fun poster(border: Int) = IntArray(256) {
+            if (it % 16 in 2..13 && it / 16 in 2..13) red else border
+        }
+        val warm = DetailVisual.dominant(IntArray(256) { red })
+        val cool = DetailVisual.dominant(IntArray(256) { blue })
+        assertNotEquals(warm, cool)
+        assertEquals(cool, DetailVisual.dominant(poster(blue)))
+        assertEquals(warm, DetailVisual.dominant(poster(android.graphics.Color.WHITE)))
+        assertEquals(warm, DetailVisual.dominant(poster(android.graphics.Color.TRANSPARENT)))
+    }
+
+    @Test
     fun detailThemeIgnoresNeutralPixelsAndKeepsDarkTones() {
         val neutral = intArrayOf(0, -1, android.graphics.Color.BLACK)
         val warm = DetailVisual.dominant(neutral + android.graphics.Color.RED)
