@@ -242,7 +242,6 @@ class MainActivity : Activity() {
     }
     private var actorVisit: ActorVisit? = null
     private var captureCast: (() -> ActorVisit?)? = null
-    private var collapseRole: (() -> Boolean)? = null
 
     private data class DetailVisit(
         val detail: Detail,
@@ -367,6 +366,7 @@ class MainActivity : Activity() {
         val ranking: ComicRanking?,
     )
 
+    private var rankingScreen: RankingScreen? = null
     private val rankBrowser = RankBrowserState()
     private var ranking: ComicRanking? = null
     private var rankRefresh: View? = null
@@ -694,6 +694,7 @@ class MainActivity : Activity() {
     }
 
     private fun releaseCatalogViews() {
+        rankingScreen = null
         settingsSidebar = emptyList()
         settingsRows = emptyList()
         searchSuggestions?.close()
@@ -710,7 +711,6 @@ class MainActivity : Activity() {
         homeFeed = null
         actorVisit = null
         captureCast = null
-        collapseRole = null
         relatedSection = null
         accountFavoriteButton = null
         homeScreen?.let { homePosition = it.capturePosition() }
@@ -1037,6 +1037,7 @@ class MainActivity : Activity() {
                         }
                     },
                 )
+            rankingScreen = ranks
             ranks.progressLabel = catalogProgress::cardProgress
             container.addView(ranks, lp(-1, 0).apply { weight = 1f })
             ranks.start(load, focusNav)
@@ -2688,37 +2689,19 @@ class MainActivity : Activity() {
     ): CastStrip {
         val comic = members.first().actorId.isEmpty()
         val description = text("", 15f).apply { setPadding(dp(12), dp(8), dp(12), dp(8)) }
-        val instructions = text("↑↓ 滚动　·　返回收起", 13f, muted).apply { visibility = View.GONE }
+        val instructions = text("↑↓ 滚动　·　左右切换角色　·　确认收起", 13f, muted).apply { visibility = View.GONE }
         val reader = ScrollView(this).apply {
             addView(description)
-            focusStyle(this)
+            isFocusable = false
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            background = rounded(TvStyle.raised)
             visibility = View.GONE
-            nextFocusLeftId = id
-            nextFocusRightId = id
-            nextFocusDownId = id
-            nextFocusUpId = id
         }
-        lateinit var strip: CastStrip
-        fun close(): Boolean {
-            if (reader.visibility != View.VISIBLE) return false
-            strip.focusCurrent()
+        fun close() {
+            if (reader.visibility != View.VISIBLE) return
             instructions.visibility = View.GONE
             reader.visibility = View.GONE
             description.text = ""
-            return true
-        }
-        collapseRole = ::close
-        reader.setOnKeyListener { _, key, event ->
-            if (event.action != KeyEvent.ACTION_DOWN) false
-            else when (key) {
-                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    val direction = if (key == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
-                    if (!reader.canScrollVertically(direction) && direction < 0) close()
-                    else reader.scrollBy(0, direction * description.lineHeight * 2)
-                    true
-                }
-                else -> false
-            }
         }
         val tiles = members.map {
             val subtitle = when {
@@ -2728,9 +2711,10 @@ class MainActivity : Activity() {
             }
             CastTile(it.name, it.photo, subtitle)
         }
-        strip = CastStrip(this, tiles, listOf(tab), false, ::loadCover, initial, {}) { index ->
+        val strip = CastStrip(this, tiles, listOf(tab), false, ::loadCover, initial, {}) { index ->
             val person = members[index]
             if (!comic) showActor(ActorVisit(members, index))
+            else if (reader.visibility == View.VISIBLE) close()
             else if (person.introduction.isBlank()) {
                 Toast.makeText(this, "该角色暂无简介", Toast.LENGTH_SHORT).show()
             } else {
@@ -2738,13 +2722,25 @@ class MainActivity : Activity() {
                 instructions.visibility = View.VISIBLE
                 reader.visibility = View.VISIBLE
                 reader.scrollTo(0, 0)
-                reader.requestFocus()
-                reader.post {
-                    if (reader.hasFocus()) reader.requestRectangleOnScreen(
-                        android.graphics.Rect(0, -instructions.height, reader.width, reader.height), true)
+                // 首次展开时等待正文完成测量，再让外层详情滚动到阅读区。
+                androidx.core.view.OneShotPreDrawListener.add(box) {
+                    if (reader.isShown && box.hasFocus()) {
+                        box.requestRectangleOnScreen(android.graphics.Rect(0, 0, box.width, box.height), true)
+                    }
                 }
             }
         }
+        strip.scrollReader = { direction ->
+            if (reader.visibility != View.VISIBLE) false
+            else if (direction < 0 && !reader.canScrollVertically(-1)) {
+                close()
+                false
+            } else {
+                reader.scrollBy(0, direction * description.lineHeight * 2)
+                true
+            }
+        }
+        strip.onLeave = ::close
         box.addView(strip)
         box.addView(instructions)
         box.addView(reader, lp(-1, dp(106)))
@@ -2939,6 +2935,8 @@ class MainActivity : Activity() {
         var members = emptyList<CastMember>()
         var strip: CastStrip? = null
         fun showSection(tab: View) {
+            // 快速下移并确认时，卡片的焦点滚动不能覆盖随后展开的角色正文。
+            scroll.isSmoothScrollingEnabled = tab !== castTab
             grid.visibility = if (tab === episodeTab) View.VISIBLE else View.GONE
             section.visibility = if (tab === relatedTab) View.VISIBLE else View.GONE
             castBox.visibility = if (tab === castTab) View.VISIBLE else View.GONE
@@ -3099,6 +3097,7 @@ class MainActivity : Activity() {
             action.nextFocusDownId = episodeTab.id
         }
         listOf(episodeTab, relatedTab, castTab).forEach { tab ->
+            tab.focusOnPress()
             tab.nextFocusUpId = if (tab === episodeTab) secondaryActions.first().id else favorite.id
             tab.setOnFocusChangeListener { _, focused ->
                 if (focused) showSection(tab)
@@ -3225,7 +3224,6 @@ class MainActivity : Activity() {
         val data = detail ?: return
         actorVisit = null
         captureCast = null
-        collapseRole = null
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
         // 新的切集开始前先结束上一次接管遗留的旧会话，避免延迟停止项残留。
@@ -6415,6 +6413,7 @@ class MainActivity : Activity() {
             if (settingsRows.any { it.hasFocus() }) { settingsSidebar.getOrNull(settingsGroup)?.requestFocus(); return }
             if (settingsSidebar.any { it.hasFocus() }) { nav[6].requestFocus(); return }
         }
+        if (screen == "catalog" && tab == 2 && rankingScreen?.back() == true) return
         if (screen == "catalog" && tab == 0 && homeFeed?.back() == true) return
         if (screen == "catalog" && tab == 1 && tvSearchPanel != null) {
             returnToDiscovery()
@@ -6432,7 +6431,6 @@ class MainActivity : Activity() {
                 else returnToDetail()
             "actor" -> showDetail(false, actorVisit)
             "detail" -> {
-                if (collapseRole?.invoke() == true) return
                 val previous = detailTrail.pollLast()
                 if (previous == null) showCatalog()
                 else {

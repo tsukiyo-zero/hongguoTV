@@ -8,6 +8,16 @@ import android.view.KeyEvent
 import android.view.View
 import android.widget.*
 
+// 触摸按下时先定位，避免系统用第一次点击仅获取焦点。点击仍由控件处理。
+@android.annotation.SuppressLint("ClickableViewAccessibility")
+internal fun View.focusOnPress() {
+    isFocusableInTouchMode = true
+    setOnTouchListener { view, event ->
+        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) view.requestFocus()
+        false
+    }
+}
+
 internal data class CastTile(val title: String, val image: String, val subtitle: String, val current: Boolean = false)
 
 /** 只创建当前屏的卡片。左右跨屏时先建立新焦点，再移除旧行。 */
@@ -44,6 +54,9 @@ internal class CastStrip(
         render(position, false)
     }
 
+    var onLeave: (() -> Unit)? = null
+    var scrollReader: ((Int) -> Boolean)? = null
+
     fun focusCurrent() = active.requestFocus()
 
     private fun render(index: Int, focus: Boolean) {
@@ -59,7 +72,7 @@ internal class CastStrip(
                 gravity = Gravity.CENTER_HORIZONTAL
                 id = View.generateViewId()
                 isFocusable = true
-                isFocusableInTouchMode = true
+                focusOnPress()
                 setPadding(dp(6), dp(6), dp(6), dp(6))
                 background = TvStyle.card(context, false)
                 nextFocusDownId = id
@@ -75,11 +88,13 @@ internal class CastStrip(
                         active = view
                         upper.forEach { it.nextFocusDownId = view.id }
                         select(i)
-                    }
+                    } else onLeave?.invoke()
                 }
                 setOnKeyListener { _, code, event ->
                     if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
                     when {
+                        code == KeyEvent.KEYCODE_DPAD_UP -> return@setOnKeyListener scrollReader?.invoke(-1) == true
+                        code == KeyEvent.KEYCODE_DPAD_DOWN -> return@setOnKeyListener scrollReader?.invoke(1) == true
                         code == KeyEvent.KEYCODE_DPAD_LEFT && i == start && i > 0 -> render(i - 1, true)
                         code == KeyEvent.KEYCODE_DPAD_RIGHT && i == end - 1 && end < items.size -> render(end, true)
                         else -> return@setOnKeyListener false

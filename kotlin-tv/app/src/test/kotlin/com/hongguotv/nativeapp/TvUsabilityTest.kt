@@ -34,6 +34,34 @@ class TvUsabilityTest {
         else if (view is TextView) listOf(view) else emptyList()
 
     @Test
+    fun singlePointerTapFocusesAndOpensCardOnce() {
+        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        try {
+            val context = controller.get()
+            val tab = View(context).apply { id = View.generateViewId() }
+            val opened = mutableListOf<Int>()
+            val strip = CastStrip(context, listOf(CastTile("甲", "", ""), CastTile("乙", "", "")),
+                listOf(tab), false, { _, _ -> }, 0, {}, { opened.add(it) })
+            context.setContentView(strip)
+            strip.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(540, View.MeasureSpec.EXACTLY))
+            strip.layout(0, 0, 960, 540)
+            strip.focusCurrent()
+            val second = strip.findViewById<View>(strip.findViewById<View>(tab.nextFocusDownId).nextFocusRightId)
+            for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                val event = android.view.MotionEvent.obtain(0, 1, action, 20f, 20f, 0)
+                second.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            ShadowLooper.idleMainLooper()
+            assertTrue(second.hasFocus())
+            assertEquals(listOf(1), opened)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun castLastPageReturnsToPreviousCard() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         val tab = View(context).apply { id = View.generateViewId() }
@@ -99,28 +127,42 @@ class TvUsabilityTest {
                 }
             }
             val intro = "秘密结局\\n".repeat(40)
-            val role = show("""{"actor_info":[{"role":"小雨","role_intro":"$intro"}]}""", "角色图鉴")
+            val role = show("""{"actor_info":[{"role":"小雨","role_intro":"$intro"},{"role":"小明","role_intro":"另一段剧情"}]}""", "角色图鉴")
             assertFalse(texts(root).any { it.text.contains("秘密结局") })
             role.performClick()
             val reader = texts(root).single { it.text.contains("秘密结局") }.parent as android.widget.ScrollView
             reader.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(106, View.MeasureSpec.EXACTLY))
             reader.layout(0, 0, 320, 106)
-            assertTrue("阅读区应获得焦点", reader.hasFocus())
+            assertFalse(reader.isFocusable)
+            assertTrue(role.hasFocus())
+            role.measure(View.MeasureSpec.makeMeasureSpec(140, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(160, View.MeasureSpec.EXACTLY))
+            role.layout(0, 0, 140, 160)
             assertTrue("长简介应超出阅读区", reader.getChildAt(0).height > reader.height)
             repeat(100) {
-                reader.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN))
+                role.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN))
             }
             assertTrue(reader.scrollY > 0)
             assertFalse(reader.canScrollVertically(1))
-            activity.onBackPressed()
+            role.performClick()
             assertFalse(texts(root).any { it.text.contains("秘密结局") })
             assertTrue(role.hasFocus())
             assertEquals("detail", get(activity, "screen"))
             role.performClick()
+            val nextRole = root.findViewById<View>(role.nextFocusRightId)
+            nextRole.requestFocus()
+            assertFalse(texts(root).any { it.text.contains("秘密结局") })
+            nextRole.performClick()
+            assertTrue(texts(root).any { it.text.contains("另一段剧情") })
             resumePage()
             assertFalse(texts(root).any { it.text.contains("秘密结局") })
-            assertTrue((texts(root).single { it.text == "小雨" }.parent as View).hasFocus())
+            val restoredRole = texts(root).single { it.text == "小明" }.parent as View
+            assertTrue(restoredRole.hasFocus())
+            assertFalse(texts(root).any { it.text.contains("另一段剧情") })
+            restoredRole.performClick()
+            activity.onBackPressed()
+            assertEquals("catalog", get(activity, "screen"))
             show("", "演员阵容").performClick()
             awaitCast()
             assertTrue(texts(root).any { it.text == "作品甲" })
