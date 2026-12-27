@@ -238,6 +238,7 @@ class MainActivity : Activity() {
     private class ActorVisit(val members: List<CastMember>, val index: Int) {
         var tabFocused = false
         var hot = false
+        var workId: String? = null
         var position = 0
     }
     private var actorVisit: ActorVisit? = null
@@ -2793,8 +2794,14 @@ class MainActivity : Activity() {
                     val current = it.series.id == source.series.id
                     CastTile(it.series.title, it.series.cover, if (current) "当前剧集" else it.series.badge, current)
                 }
-                val strip = CastStrip(this, tiles, controls, true, ::loadCover, visit.position,
-                    { visit.position = it }) { index ->
+                // 缓存过期后排名可能改变，原作品已下架时才使用相邻位置。
+                val restored = works.indexOfFirst { it.series.id == visit.workId }
+                val initial = if (restored >= 0) restored else visit.position.coerceIn(works.indices)
+                val strip = CastStrip(this, tiles, controls, true, ::loadCover, initial,
+                    { index ->
+                        visit.position = index
+                        visit.workId = works[index].series.id
+                    }) { index ->
                     val target = works[index].series
                     if (target.id == source.series.id) showDetail(true)
                     else {
@@ -2808,7 +2815,9 @@ class MainActivity : Activity() {
                 strip.focusCurrent()
             }
             controls.forEachIndexed { i, button ->
+                button.focusOnPress()
                 button.setOnClickListener {
+                    visit.workId = null
                     visit.hot = i == 1
                     visit.position = 0
                     render()

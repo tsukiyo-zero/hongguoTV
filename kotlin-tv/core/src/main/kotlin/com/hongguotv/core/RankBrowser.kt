@@ -71,8 +71,11 @@ class RankBrowserState(
         }
     }
 
+    // 页面重建时替换接收者，旧页面退出后不再持有其视图。注册和通知都在主线程。
+    var onRefreshFinished: ((RankBoard, RankSnapshot?, String?) -> Unit)? = null
+
     /** 拉取结束：成功记录时间戳并缓存快照，失败保留旧缓存只清在途标记。 */
-    fun endRefresh(target: RankBoard, snapshot: RankSnapshot?) {
+    fun endRefresh(target: RankBoard, snapshot: RankSnapshot?, error: String? = null) {
         synchronized(refreshing) {
             refreshing -= target
             if (snapshot != null) {
@@ -80,6 +83,8 @@ class RankBrowserState(
                 loadedAt[target] = clock()
             }
         }
+        if (target == board && snapshot != null && topic.isNotBlank() && topic !in snapshot.topics) topic = ""
+        onRefreshFinished?.invoke(target, snapshot, error)
     }
 
     fun select(next: RankBoard) {

@@ -94,15 +94,18 @@ class TvUsabilityTest {
             (get(account, "worker") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
             ShadowLooper.idleMainLooper()
             set(activity, "foreground", true)
+            var now = 0L
             set(activity, "repository", ContentRepository(OkHttpClient.Builder().addInterceptor { chain ->
                 val data = when (chain.request().url.encodedPath) {
                     "/detail" -> """{"detail_page":{"seriesDetail":{"celebrities":[{"nickname":"演员甲","celebrity_id":"123"}]}}}"""
-                    "/character/123" -> """{"character_(id)/page":{"person_id":"123","videoList":[{"series_id":"222","series_title":"作品甲"},{"series_id":"111","series_title":"测试"}]}}"""
+                    "/character/123" -> if (now > 900_000L)
+                        """{"character_(id)/page":{"person_id":"123","videoList":[{"series_id":"111","series_title":"测试"},{"series_id":"222","series_title":"作品甲"}]}}"""
+                    else """{"character_(id)/page":{"person_id":"123","videoList":[{"series_id":"222","series_title":"作品甲"},{"series_id":"111","series_title":"测试"}]}}"""
                     else -> "{}"
                 }
                 Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
                     .body(("_ROUTER_DATA = {\"loaderData\":" + data + "}").toResponseBody()).build()
-            }.build()))
+            }.build(), { now }))
             val root = activity.findViewById<View>(android.R.id.content)
             fun awaitCast() {
                 val job = activity.javaClass.getDeclaredMethod("getCastWork").apply { isAccessible = true }
@@ -166,10 +169,18 @@ class TvUsabilityTest {
             show("", "演员阵容").performClick()
             awaitCast()
             assertTrue(texts(root).any { it.text == "作品甲" })
-            texts(root).single { it.text == "最热作品" }.performClick()
+            val hot = texts(root).single { it.text == "最热作品" }
+            val down = android.view.MotionEvent.obtain(0, 1, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0)
+            hot.dispatchTouchEvent(down)
+            down.recycle()
+            assertTrue(hot.hasFocus())
+            hot.performClick()
             (texts(root).single { it.text == "作品甲" }.parent as View).performClick()
             resumePage()
+            now = 900_001L
             activity.onBackPressed()
+            awaitCast()
+            assertEquals("测试", texts(root).first { it.text == "作品甲" || it.text == "测试" }.text)
             assertTrue(texts(root).single { it.text == "最热作品" }.isSelected)
             assertTrue((texts(root).single { it.text == "作品甲" }.parent as View).hasFocus())
             activity.onBackPressed()

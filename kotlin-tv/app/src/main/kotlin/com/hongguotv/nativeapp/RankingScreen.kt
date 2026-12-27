@@ -110,7 +110,10 @@ internal class RankingScreen(
         render()
     }
 
+    private val receiveRefresh = ::showRefresh
+
     override fun onDetachedFromWindow() {
+        if (state.onRefreshFinished === receiveRefresh) state.onRefreshFinished = null
         browser?.close()
         super.onDetachedFromWindow()
     }
@@ -134,6 +137,7 @@ internal class RankingScreen(
     }
 
     fun start(force: Boolean, focusNav: Boolean) {
+        state.onRefreshFinished = receiveRefresh
         if (focusNav) nav[2].requestFocus() else controls[state.board.ordinal].requestFocus()
         // 进入页面时 TTL 内的缓存直接展示；是否续期由状态机判断，不做模态等待。
         maybeRefresh(state.board, force = force && !state.isFresh(state.board))
@@ -165,28 +169,30 @@ internal class RankingScreen(
             refreshButton.text = "读取中…"
             render()
         }
-        load(target) { snapshot, error ->
-            state.endRefresh(target, snapshot)
-            markControls()
-            if (target != state.board) return@load // 其他榜的后台完成只更新按钮状态
-            refreshButton.text = "刷新"
-            if (snapshot != null) {
-                if (state.topic !in snapshot.topics) state.topic = ""
-                render()
-            } else {
-                render()
-                if (state.snapshots[target] == null) {
-                    body.removeAllViews()
-                    body.addView(
-                        label("暂时无法读取榜单，请按右上方刷新重试", 17f, TvStyle.muted).apply {
-                            setPadding(dp(16), dp(30), 0, 0)
-                        }
-                    )
-                }
-                subtitle.text =
-                    if (state.snapshots[target] != null) "本次更新失败，保留上次榜单 · ${error.orEmpty()}"
-                    else "读取失败 · ${error.orEmpty()} · 按右上方刷新重试"
+        // 在途任务只更新共享状态，由完成时仍在展示的页面接收结果。
+        val owner = state
+        load(target) { snapshot, error -> owner.endRefresh(target, snapshot, error) }
+    }
+
+    private fun showRefresh(target: RankBoard, snapshot: RankSnapshot?, error: String?) {
+        markControls()
+        if (target != state.board) return // 其他榜的后台完成只更新按钮状态
+        refreshButton.text = "刷新"
+        if (snapshot != null) {
+            render()
+        } else {
+            render()
+            if (state.snapshots[target] == null) {
+                body.removeAllViews()
+                body.addView(
+                    label("暂时无法读取榜单，请按右上方刷新重试", 17f, TvStyle.muted).apply {
+                        setPadding(dp(16), dp(30), 0, 0)
+                    }
+                )
             }
+            subtitle.text =
+                if (state.snapshots[target] != null) "本次更新失败，保留上次榜单 · ${error.orEmpty()}"
+                else "读取失败 · ${error.orEmpty()} · 按右上方刷新重试"
         }
     }
 

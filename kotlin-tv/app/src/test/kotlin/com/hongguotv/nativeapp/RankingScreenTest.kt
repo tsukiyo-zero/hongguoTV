@@ -35,6 +35,34 @@ class RankingScreenTest {
     }
 
     @Test
+    fun reopenedRankingReceivesPendingResultOnce() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        try {
+            val state = RankBrowserState()
+            var calls = 0
+            lateinit var finish: (RankSnapshot?, String?) -> Unit
+            fun open(): RankingScreen {
+                val screen = RankingScreen(activity, state, List(3) { TextView(activity) }, TvTools(activity),
+                    { _, _ -> }, {}, { _, _ -> }, { _, done -> calls++; finish = done })
+                activity.setContentView(screen)
+                screen.start(false, false)
+                layout(screen)
+                return screen
+            }
+            val first = open()
+            val second = open()
+            assertEquals(1, calls)
+            finish(RankSnapshot(state.board, listOf(Series("321", "已完成")), ComicRanking(emptyMap(), 1, "")), null)
+            layout(second)
+            assertNotNull(second.findViewWithTag<View>("321"))
+            assertNull(first.findViewWithTag<View>("321"))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun boardSwitchAndRefreshPreserveBackSteps() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
