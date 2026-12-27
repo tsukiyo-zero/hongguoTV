@@ -43,11 +43,13 @@ class SeekPreviewTest {
         gesture.begin(key(0), 5000, 22000, 10)
         gesture.dispatch(key(400, 1))
         gesture.dispatch(key(450, 2))
-        gesture.dispatch(key(600, 3))
+        gesture.dispatch(key(700, 3))
         gesture.dispatch(key(2100, 4))
-        assertEquals(listOf(15000L to false, 15000L to true, 17000L to true, 21500L to true), moves)
+        gesture.dispatch(key(4100, 5))
+        gesture.dispatch(key(4400, 6))
+        assertEquals(listOf(15000L to false, 15000L to true, 16000L to true, 18000L to true, 21000L to true, 21500L to true), moves)
         assertTrue(commits.isEmpty())
-        gesture.dispatch(key(2190, up = true))
+        gesture.dispatch(key(4450, up = true))
         ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
         assertEquals(21500L to 0L, commits.single())
         assertNull(gesture.target)
@@ -78,6 +80,109 @@ class SeekPreviewTest {
         assertFalse(gesture.dispatch(key(3000)))
     }
 
+    private fun splitClicks(count: Int) {
+        gesture.begin(key(0), 10000, 90000, 10)
+        gesture.dispatch(key(2, up = true))
+        for (index in 1 until count) {
+            ShadowLooper.idleMainLooper(60, TimeUnit.MILLISECONDS)
+            assertTrue(gesture.dispatch(key(index * 60L)))
+            gesture.dispatch(key(index * 60L + 2, up = true))
+        }
+    }
+
+    @Test fun twoFastClicksStillSeekTwoSteps() {
+        splitClicks(2)
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+        assertEquals(30000L, commits.single().first)
+        assertFalse(moves.any { it.second })
+    }
+
+    @Test fun splitRepeatsShowPreviewAndCommitOnce() {
+        splitClicks(12)
+        assertTrue(gesture.held)
+        assertTrue(commits.isEmpty())
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+        assertEquals(22000L to 0L, commits.single())
+        assertNull(gesture.target)
+    }
+
+    @Test fun cancellingSplitRepeatsDoesNotCommitTrailingClicks() {
+        splitClicks(6)
+        gesture.cancel()
+        assertTrue(gesture.dispatch(key(350)))
+        assertTrue(gesture.dispatch(key(351, up = true)))
+        assertTrue(gesture.dispatch(key(511)))
+        assertTrue(gesture.dispatch(key(513, up = true)))
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+        assertNull(commits.single().first)
+    }
+
+    @Test fun emulatorJitterDoesNotTurnOneHoldIntoMultipleSeeks() {
+        gesture.begin(key(0), 0, 72000, 10)
+        gesture.dispatch(key(4, up = true))
+        for (ms in listOf(154L, 168L, 245L, 414L)) {
+            assertTrue(gesture.dispatch(key(ms)))
+            gesture.dispatch(key(ms + 2, up = true))
+        }
+        assertTrue(gesture.held)
+        assertTrue(commits.isEmpty())
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+        assertEquals(11000L to 0L, commits.single())
+    }
+
+    @Test fun warmupGivesVideoAndNextEpisodePriority() {
+        fun allowed(stable: Long = 4000, left: Long = 80000, buffer: Long = 20000, speed: Float = 1f,
+                    loading: Boolean = false, busy: Boolean = false, needsNext: Boolean = true, metered: Boolean = false) =
+            PreviewWarmup.allowed(stable, left, buffer, speed, loading, busy, needsNext) { !metered }
+        assertTrue(allowed())
+        assertFalse(allowed(stable = 2000))
+        assertFalse(allowed(left = 63000))
+        assertFalse(allowed(speed = 2f, buffer = 28000))
+        assertTrue(allowed(left = 30000, needsNext = false))
+        assertFalse(allowed(left = 8000, needsNext = false))
+        assertFalse(allowed(buffer = 10000))
+        assertFalse(allowed(loading = true))
+        assertFalse(allowed(busy = true))
+        assertFalse(allowed(metered = true))
+    }
+
+    @Test fun busyPlayerSkipsSystemQueries() {
+        fun allowed(stable: Long = 4000, loading: Boolean = false, busy: Boolean = false) =
+            PreviewWarmup.allowed(stable, 90000, 18000, 1f, loading, busy, true) {
+                error("首播、缓冲或预加载期间不应查询系统能力和网络")
+            }
+        assertFalse(allowed(stable = 3400))
+        assertFalse(allowed(loading = true))
+        assertFalse(allowed(busy = true))
+    }
+
+    @Test @Config(sdk = [29])
+    fun cancelledWarmupSkipsDecodeAndManualRequestStillWorks() {
+        val root = FrameLayout(RuntimeEnvironment.getApplication())
+        val tasks = mutableListOf<Runnable>()
+        val board = requireNotNull(SeekStoryboard.parse(JSONObject("""{"big_thumbs":[{
+            "img_x_size":136,"img_y_size":240,"img_x_len":10,"img_y_len":10,"interval":1,
+            "img_num":100,"img_url":"https://a.douyinpic.com/1"}]}""")))
+        var decoded = 0
+        val view = SeekPreview(root.context, { tasks.add(it) }) { _, _ ->
+            decoded++
+            Bitmap.createBitmap(680, 1200, Bitmap.Config.ARGB_8888)
+        }
+        view.warm(board, 0)
+        view.cancelWarmup()
+        view.show(root, root, board, 12000, 100000, "")
+        assertEquals(2, tasks.size)
+        tasks.first().run()
+        ShadowLooper.idleMainLooper()
+        assertEquals(0, decoded)
+        assertFalse(view.failed)
+        tasks.last().run()
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, decoded)
+        assertEquals(View.VISIBLE, view.visibility)
+        view.release()
+    }
+
     @Test @Config(sdk = [29])
     fun sheetReuseAndCancellationDiscardStaleResults() {
         val root = FrameLayout(RuntimeEnvironment.getApplication())
@@ -89,7 +194,10 @@ class SeekPreviewTest {
             Bitmap.createBitmap(680, 1200, Bitmap.Config.ARGB_8888)
         }
         fun show(ms: Long) = view.show(root, root, board, ms, 145000, "")
+        view.warm(board, 0)
+        assertNull(view.parent)
         show(0)
+        view.cancelWarmup()
         show(25000)
         tasks.single().run()
         ShadowLooper.idleMainLooper()
@@ -107,6 +215,10 @@ class SeekPreviewTest {
         assertEquals(View.GONE, view.visibility)
         assertEquals(2, tasks.size)
         val unavailable = SeekPreview(root.context, { it.run() }) { _, _ -> null }
+        unavailable.warm(board, 0)
+        ShadowLooper.idleMainLooper()
+        assertFalse(unavailable.failed)
+        assertNull(unavailable.parent)
         unavailable.show(root, root, board, 0, 145000, "")
         ShadowLooper.idleMainLooper()
         assertTrue(unavailable.failed)

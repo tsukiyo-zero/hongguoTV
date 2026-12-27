@@ -18,7 +18,7 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** 只在首次连发后取图。预览位置与真实播放进度分开，退出或切集时不写入历史。 */
+/** 连发后才显示预览。预览位置与真实播放进度分开，退出或切集时不写入历史。 */
 internal class SeekGesture(
     private val main: Handler,
     private val moved: (Long, Boolean) -> Unit,
@@ -27,55 +27,104 @@ internal class SeekGesture(
     var target: Long? = null
         private set
     private var suppressedKey = KeyEvent.KEYCODE_UNKNOWN
+    private var suppressUntil = -1L
     private var key = 0
     private var started = 0L
     private var lastMove = 0L
     private var limit = 0L
+    private var step = 0L
+    private var clicks = 0
+    private var releasedAt = -1L
     var held = false
         private set
+
     private val watchdog = Runnable { finish(false, 0) }
+    // 蓝叠可能将长按拆成瞬时点击。留出一个短间隔区分双击与密集连发，
+    // 等待时间计入原有 250ms 定位合并窗口，真实长按抬起仍立即提交。
+    private val clickGap = 185L
+    // 蓝叠在绘制和返回时可能把旧连发推迟一百多毫秒，须等按键流安静后再接收同向新操作。
+    private val cancelGap = 300L
+    private val endClicks = Runnable {
+        if (!held && clicks == 2) move(step)
+        finish(false, if (held) 0 else (250 - clickGap - (releasedAt - started)).coerceAtLeast(0))
+    }
 
     fun begin(event: KeyEvent, base: Long, duration: Long, seconds: Int) {
         key = event.keyCode
         started = event.eventTime
         limit = (duration - 500).coerceAtLeast(0)
         held = false
-        move(base, SeekSteps.millis(seconds, 0))
+        clicks = 1
+        releasedAt = -1
+        target = base
+        step = SeekSteps.millis(seconds, 0)
+        move(step)
         main.postDelayed(watchdog, 900)
     }
 
-    private fun move(base: Long, step: Long) {
+    private fun move(step: Long) {
         val delta = if (key == KeyEvent.KEYCODE_DPAD_RIGHT) step else -step
-        val next = (base + delta).coerceIn(0, limit)
+        val next = ((target ?: return) + delta).coerceIn(0, limit)
         target = next
         moved(next, held)
     }
 
-    fun dispatch(event: KeyEvent): Boolean {
-        // 取消或连播切集后，吃掉旧长按的剩余连发，避免误跳新一集。
-        if (suppressedKey != KeyEvent.KEYCODE_UNKNOWN && event.keyCode == suppressedKey) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0) return true
-            suppressedKey = KeyEvent.KEYCODE_UNKNOWN
-            if (event.action == KeyEvent.ACTION_UP) return true
+    private fun repeatAt(now: Long) {
+        if (!held) {
+            held = true
+            lastMove = now
+            move(0)
+        } else if (now - lastMove >= 230) {
+            lastMove = now
+            move(when {
+                now - started < 2000 -> 1000L
+                now - started < 4000 -> 2000L
+                else -> 3000L
+            })
         }
-        val base = target ?: return false
+    }
+
+    fun dispatch(event: KeyEvent): Boolean {
+        val down = event.action == KeyEvent.ACTION_DOWN
+        val now = event.eventTime
+        // 取消或连播切集后，吃掉旧长按的剩余连发，避免误跳新一集。
+        if (event.keyCode == suppressedKey && suppressedKey != KeyEvent.KEYCODE_UNKNOWN) {
+            if (now <= suppressUntil) {
+                suppressUntil = now + cancelGap
+                return true
+            }
+            if (down && event.repeatCount > 0) return true
+            suppressedKey = KeyEvent.KEYCODE_UNKNOWN
+            if (!down) return true
+        }
+        if (target == null) return false
         if (event.keyCode != key) {
-            if (event.action == KeyEvent.ACTION_DOWN) finish(held, 0)
+            if (down) {
+                if (held || event.keyCode == KeyEvent.KEYCODE_BACK) cancel()
+                else if (releasedAt >= 0) endClicks.run()
+                else finish(false, 0)
+            }
             return false
         }
         main.removeCallbacks(watchdog)
-        val elapsed = event.eventTime - started
-        if (event.action != KeyEvent.ACTION_DOWN || event.isCanceled) {
-            finish(event.isCanceled, if (held) 0 else (250 - elapsed).coerceAtLeast(0))
-        } else {
-            // 遥控器连发频率差异很大，限制移动速度，避免一秒内跳完整集。
-            if (!held || event.eventTime - lastMove >= 160) {
-                val step = if (!held) 0L else if (elapsed < 2000) 2000L else 5000L
-                held = true
-                lastMove = event.eventTime
-                move(base, step)
+        main.removeCallbacks(endClicks)
+        if (event.isCanceled) {
+            finish(true, 0)
+        } else if (down) {
+            if (releasedAt >= 0 && (now - releasedAt > clickGap ||
+                    (!held && clicks == 2 && now - started > 260))) {
+                endClicks.run()
+                return false
             }
+            if (releasedAt >= 0) clicks++
+            if (releasedAt < 0 || clicks >= 3) repeatAt(now)
+            releasedAt = -1
             main.postDelayed(watchdog, 900)
+        } else if (clicks > 1 || (!held && now - started <= 40)) {
+            releasedAt = now
+            main.postDelayed(endClicks, clickGap)
+        } else {
+            finish(false, if (held) 0 else (250 - (now - started)).coerceAtLeast(0))
         }
         return true
     }
@@ -86,12 +135,28 @@ internal class SeekGesture(
 
     private fun finish(cancel: Boolean, delay: Long) {
         main.removeCallbacks(watchdog)
-        if (cancel) suppressedKey = key
+        main.removeCallbacks(endClicks)
+        if (cancel) {
+            suppressedKey = key
+            suppressUntil = if (clicks > 1) android.os.SystemClock.uptimeMillis() + cancelGap else -1
+        }
         val position = target
         target = null
         held = false
         finished(if (cancel) null else position, delay)
     }
+}
+
+internal object PreviewWarmup {
+    // 先检查播放器状态，首播、缓冲和预加载期间不额外查询系统能力及网络。
+    inline fun allowed(
+        stableMs: Long, remainingMs: Long, bufferedMs: Long, speed: Float,
+        loading: Boolean, prefetching: Boolean, needsNext: Boolean, canFetch: () -> Boolean,
+    ): Boolean =
+        !loading && !prefetching && stableMs >= 3500 && speed > 0 &&
+            bufferedMs / speed >= 12000 && remainingMs / speed >= 15000 &&
+            (!needsNext || remainingMs / speed > com.hongguotv.core.PrefetchPolicy.DEFAULT_WINDOW_MS + 5000) &&
+            canFetch()
 }
 
 /** 只缓存当前一张缩小的拼图。移动时只改变绘制区域，不逐帧裁剪或创建位图。 */
@@ -114,6 +179,17 @@ internal class SeekPreview @JvmOverloads constructor(
     var failed = false
         private set
 
+    // 每集最多试一次，不替换用户已经请求的图片，也不提前挂载视图。
+    fun warm(board: SeekStoryboard, position: Long) {
+        if (sheet == null && !failed && Build.VERSION.SDK_INT >= 29) {
+            request(board, board.frame(position))
+        }
+    }
+
+    fun cancelWarmup() {
+        if (latest == null && pending != null) clear()
+    }
+
     fun show(root: FrameLayout, hud: View, board: SeekStoryboard, position: Long, duration: Long, time: String) {
         if (failed || Build.VERSION.SDK_INT < 29) return
         val frame = board.frame(position)
@@ -122,12 +198,16 @@ internal class SeekPreview @JvmOverloads constructor(
         fraction = position.toFloat() / duration
         if (parent == null) {
             visibility = GONE
-            root.addView(this, FrameLayout.LayoutParams(-1, (148 * density).toInt(), Gravity.BOTTOM).apply {
+            root.addView(this, FrameLayout.LayoutParams(-1, (174 * density).toInt(), Gravity.BOTTOM).apply {
                 bottomMargin = hud.height
                 leftMargin = hud.paddingLeft
                 rightMargin = hud.paddingRight
             })
         }
+        request(board, frame)
+    }
+
+    private fun request(board: SeekStoryboard, frame: SeekStoryboard.Frame) {
         if (sheet == frame.url) {
             if (bitmap != null) display(board, frame)
             return
@@ -148,8 +228,14 @@ internal class SeekPreview @JvmOverloads constructor(
                 if (pending !== call) return@post
                 pending = null
                 bitmap = image
-                if (image == null) failed = true
-                else latest?.let { display(board, it) }
+                if (image == null) {
+                    // 后台预取失败不禁用本集的手动预览。
+                    sheet = null
+                    failed = latest != null
+                } else {
+                    if (BuildConfig.DEBUG && latest == null) android.util.Log.d("HongguoTV", "Seek preview warmed")
+                    latest?.let { display(board, it) }
+                }
             }
         }
     }
@@ -165,7 +251,7 @@ internal class SeekPreview @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         val image = bitmap ?: return
-        val h = height - 26 * density
+        val h = height - 30 * density
         val w = (h * src.width() / src.height()).coerceAtMost(width.toFloat())
         val left = (fraction * width - w / 2).coerceIn(0f, (width - w).coerceAtLeast(0f))
         dest.set(left, 0f, left + w, height.toFloat())
@@ -173,13 +259,14 @@ internal class SeekPreview @JvmOverloads constructor(
         canvas.drawRoundRect(dest, 5 * density, 5 * density, paint)
         dest.bottom = h
         canvas.drawBitmap(image, src, dest, paint)
-        paint.textSize = 15 * density
+        paint.textSize = 18 * density
         paint.textAlign = Paint.Align.CENTER
         paint.color = Color.WHITE
-        canvas.drawText(label, left + w / 2, height - 7 * density, paint)
+        canvas.drawText(label, left + w / 2, height - 8 * density, paint)
     }
 
     fun hide() {
+        if (latest == null) return
         latest = null
         visibility = GONE
         if (pending != null) clear()

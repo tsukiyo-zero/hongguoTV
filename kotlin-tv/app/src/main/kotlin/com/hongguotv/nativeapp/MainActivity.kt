@@ -422,6 +422,7 @@ class MainActivity : Activity() {
                     if (hud.visibility == View.VISIBLE) updatePlaybackText()
                     maybePrefetch()
                     maybePrepareSeason()
+                    maybeWarmPreview()
                     updateSeasonBanner()
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (player?.isPlaying == true && now - lastSaved > 5000) {
@@ -444,6 +445,27 @@ class MainActivity : Activity() {
     private val previewSupported by lazy { SeekPreview.supported(this) }
     private var preview: SeekPreview? = null
     private val seekGesture = SeekGesture(main, ::previewPosition, ::finishPreview)
+
+    private fun maybeWarmPreview() {
+        val board = video?.storyboard ?: return
+        val p = player ?: return
+        val data = detail ?: return
+        if (preview != null || !foreground || !p.isPlaying || waitingForFirstFrame ||
+            !playbackReady || playError || sleepStopped || relaySessionId != null || readySince == 0L ||
+            seekGesture.target != null || pendingSeek != null
+        ) return
+        val position = p.currentPosition
+        val needsNext = library.autoNext && sleepTimer.episodesLeft != 1 &&
+            episodeIndex < data.episodes.lastIndex && queuedNext == null && queuedRelay == null
+        val canWarm = PreviewWarmup.allowed(
+            android.os.SystemClock.elapsedRealtime() - readySince, p.duration - position,
+            p.bufferedPosition - position, p.playbackParameters.speed, p.isLoading,
+            prefetch.running, needsNext,
+        ) { previewSupported && !connectivity.isActiveNetworkMetered && networkAvailable() }
+        if (!canWarm) return
+        // 指定播放位置所在拼图，续播到后半段时无需再下载第一张。
+        preview = SeekPreview(this).also { it.warm(board, position) }
+    }
 
     private fun previewPosition(position: Long, held: Boolean) {
         val p = player ?: return
@@ -3701,8 +3723,13 @@ class MainActivity : Activity() {
                 }
             }
 
+            override fun onIsLoadingChanged(isLoading: Boolean) {
+                if (active() && isLoading) preview?.cancelWarmup()
+            }
+
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (active()) {
+                    if (!playing) preview?.cancelWarmup()
                     if (hud.visibility == View.VISIBLE) showHud()
                     syncMediaSession()
                 }
@@ -3772,6 +3799,7 @@ class MainActivity : Activity() {
     }
 
     private fun cancelPrefetch() {
+        preview?.cancelWarmup()
         cancelPrefetchState(keepPrepared = false)
     }
 
