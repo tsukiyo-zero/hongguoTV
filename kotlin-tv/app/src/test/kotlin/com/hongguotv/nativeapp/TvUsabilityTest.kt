@@ -202,16 +202,22 @@ class TvUsabilityTest {
             assertTrue(selected.isSelected)
             assertTrue(selected.foreground is DetailProgressLine)
             assertTrue(rows.any { it.text == "跳转集数" })
-            val collect = rows.first { it.text == "收藏" }
-            val secondary = rows.first { it.text == "加入本机收藏" }.parent as View
-            assertEquals(View.GONE, secondary.visibility)
-            collect.performClick()
-            assertEquals(View.VISIBLE, secondary.visibility)
+            val toggle = rows.first { it.text == "完整简介" }
+            val accountButton = rows.first { it.text == "登录后加入账户收藏" }
+            val local = rows.first { it.text == "加入本机收藏" }
+            assertSame(play.parent, toggle.parent)
+            assertSame(accountButton.parent, local.parent)
+            assertEquals(View.VISIBLE, (local.parent as View).visibility)
+            assertEquals(accountButton.id, play.nextFocusDownId)
+            assertEquals(local.id, toggle.nextFocusDownId)
+            assertEquals(toggle.id, comments.nextFocusRightId)
+            toggle.performClick()
+            assertEquals("收起简介", toggle.text)
             activity.onBackPressed()
-            assertEquals(View.GONE, secondary.visibility)
+            assertEquals("完整简介", toggle.text)
             val episodes = rows.first { it.text == "选集" }
             val related = rows.first { it.text == "其他季与相关作品" }
-            assertEquals(episodes.id, play.nextFocusDownId)
+            assertEquals(episodes.id, local.nextFocusDownId)
             assertEquals(selected.id, episodes.nextFocusDownId)
             val grid = (selected.parent as View).parent as View
             related.performClick()
@@ -227,7 +233,7 @@ class TvUsabilityTest {
     }
 
     @Test
-    fun synopsisOnlyTakesFocusOnOverflowAndPagesWithinBounds() {
+    fun synopsisPagesFromSeparateButtonWithoutTakingFocus() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         fun layout(view: View) {
             view.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
@@ -235,25 +241,33 @@ class TvUsabilityTest {
             view.layout(0, 0, 480, view.measuredHeight)
         }
         val short = DetailSynopsis(context, "一句话简介")
+        val hidden = TextView(context)
+        short.bind(hidden)
         layout(short)
         assertFalse(short.isFocusable)
+        assertEquals(View.GONE, hidden.visibility)
         val long = DetailSynopsis(context, (1..80).joinToString("\n") { "第 $it 行简介" })
+        val toggle = TextView(context).apply { isFocusableInTouchMode = true }
+        long.bind(toggle)
         layout(long)
-        assertTrue(long.isFocusable)
+        assertFalse(long.isFocusable)
+        assertEquals(View.VISIBLE, toggle.visibility)
         val initial = long.height
-        assertTrue(long.requestFocus())
-        long.performClick()
+        toggle.performClick()
+        assertTrue(toggle.hasFocus())
         layout(long)
         assertTrue(long.height > initial)
-        val reader = long.getChildAt(0) as android.widget.ScrollView
-        fun press(key: Int) = long.dispatchKeyEvent(android.view.KeyEvent(0, key))
+        val reader = long
+        fun press(key: Int) = toggle.dispatchKeyEvent(android.view.KeyEvent(0, key))
         assertTrue(press(android.view.KeyEvent.KEYCODE_DPAD_DOWN))
         assertTrue(reader.scrollY > 0)
         assertTrue(press(android.view.KeyEvent.KEYCODE_DPAD_UP))
         assertEquals(0, reader.scrollY)
         repeat(40) { press(android.view.KeyEvent.KEYCODE_DPAD_DOWN) }
         assertFalse(reader.canScrollVertically(1))
+        assertFalse(press(android.view.KeyEvent.KEYCODE_DPAD_DOWN))
         assertTrue(long.collapse())
+        assertTrue(toggle.hasFocus())
         layout(long)
         assertEquals(initial, long.height)
         assertEquals(0, reader.scrollY)

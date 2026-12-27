@@ -346,7 +346,7 @@ class MainActivity : Activity() {
     private var detail: Detail? = null
     private var episodeIndex = 0
     private var group = 0
-    private var collapseDetailAction: (() -> Boolean)? = null
+    private var collapseSynopsis: (() -> Boolean)? = null
     private var player: ExoPlayer? = null
     private var playerDecoderMode = DecoderMode.AUTO
     private var video: RemoteVideo? = null
@@ -502,7 +502,7 @@ class MainActivity : Activity() {
             homeFeed?.refreshAccountLabel()
             relatedSection?.refreshLabels()
             detail?.series?.let {
-                accountFavoriteButton?.text = cloudAccount.favoriteActionLabel(it.id)
+                accountFavoriteButton?.text = detailFavoriteLabel(it.id)
             }
             if (
                 screen == "detail" &&
@@ -669,7 +669,7 @@ class MainActivity : Activity() {
         continuousCatalog = null
         homeFeed?.close()
         homeFeed = null
-        collapseDetailAction = null
+        collapseSynopsis = null
         relatedSection = null
         accountFavoriteButton = null
         homeScreen?.let { homePosition = it.capturePosition() }
@@ -2246,6 +2246,14 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun detailFavoriteLabel(id: String): String =
+        when {
+            !cloudAccount.signedIn -> "登录后加入账户收藏"
+            !cloudAccount.favoriteState().loading && !cloudAccount.favoriteNeedsRefresh(id) &&
+                cloudAccount.accountFavorite(id) -> "✓ 已在账户收藏"
+            else -> cloudAccount.favoriteActionLabel(id)
+        }
+
     private fun accountFavoriteAction(series: Series, anchor: View?) {
         if (!cloudAccount.signedIn) {
             cloudAccount.show()
@@ -2656,7 +2664,7 @@ class MainActivity : Activity() {
         }
         val info = column()
         hero.addView(info, lp(0, -2).apply { weight = 1f })
-        val height = if (compact) 150 else 184
+        val height = if (compact) 172 else 202
         hero.addView(image, lp(dp(height * .7f), dp(height)).apply { leftMargin = dp(24) })
         loadCover(image, data.series.cover)
         info.addView(
@@ -2681,7 +2689,7 @@ class MainActivity : Activity() {
         val synopsis = DetailSynopsis(this, description)
         info.addView(synopsis)
         val actions = row()
-        actions.setPadding(0, dp(12), 0, 0)
+        actions.setPadding(0, dp(8), 0, 0)
         info.addView(actions)
         val decision = resolveResume(data)
         val progress = decision.progress
@@ -2701,35 +2709,21 @@ class MainActivity : Activity() {
         lateinit var detailComments: TextView
         detailComments =
             addButton(actions, "评论 · 第 ${episodeIndex+1} 集") { social.showComments(detailComments) }
-        val secondary = row().apply {
-            visibility = View.GONE
-            setPadding(0, 0, 0, dp(10))
-        }
-        lateinit var collect: TextView
+        val synopsisButton = button("完整简介") {}
+        actions.addView(synopsisButton)
+        synopsis.bind(synopsisButton)
+        collapseSynopsis = synopsis::collapse
+        val secondary = row().apply { setPadding(0, dp(6), 0, 0) }
+        info.addView(secondary)
         lateinit var episodeTab: TextView
         lateinit var relatedTab: TextView
-        fun expandFavorites(show: Boolean) {
-            secondary.visibility = if (show) View.VISIBLE else View.GONE
-            collect.text = if (show) "收藏 ︿" else "收藏"
-            val target = if (show) accountFavoriteButton?.id ?: episodeTab.id else episodeTab.id
-            listOf(play, detailComments, collect).forEach { it.nextFocusDownId = target }
-            episodeTab.nextFocusUpId = if (show) target else play.id
-            relatedTab.nextFocusUpId = episodeTab.nextFocusUpId
-            if (show) accountFavoriteButton?.requestFocus() else collect.requestFocus()
-        }
-        collect = addButton(actions, "收藏") { expandFavorites(secondary.visibility != View.VISIBLE) }
-        collapseDetailAction = {
-            val expanded = secondary.visibility == View.VISIBLE
-            if (expanded) expandFavorites(false)
-            expanded || synopsis.collapse()
-        }
         accountFavoriteButton =
-            addButton(secondary, cloudAccount.favoriteActionLabel(data.series.id)) {
+            addButton(secondary, detailFavoriteLabel(data.series.id)) {
                 accountFavoriteAction(data.series, accountFavoriteButton)
             }
         lateinit var favorite: TextView
         favorite =
-            addButton(secondary, if (library.favorite(data.series.id)) "已在本机收藏" else "加入本机收藏") {
+            addButton(secondary, if (library.favorite(data.series.id)) "✓ 已在本机收藏" else "加入本机收藏") {
                 favoriteMonitor.stop()
                 val saved = library.toggle(data.series)
                 if (saved)
@@ -2739,10 +2733,9 @@ class MainActivity : Activity() {
                         System.currentTimeMillis(),
                         acknowledge = true,
                     )
-                favorite.text = if (saved) "已在本机收藏" else "加入本机收藏"
+                favorite.text = if (saved) "✓ 已在本机收藏" else "加入本机收藏"
             }
         content.addView(hero)
-        content.addView(secondary)
         val tabs = row()
         content.addView(tabs)
         val grid = column()
@@ -2874,11 +2867,14 @@ class MainActivity : Activity() {
         play.setTypeface(null, Typeface.BOLD)
         play.setOnFocusChangeListener { _, focused -> paintPlay(focused) }
         paintPlay(false)
-        val primary = listOf(play, detailComments, collect)
-        synopsis.nextFocusDownId = play.id
-        primary.forEach { it.nextFocusUpId = synopsis.id }
+        val primary = listOf(play, detailComments, synopsisButton)
         val secondaryActions = listOf(accountFavoriteButton!!, favorite)
-        secondaryActions.forEach { it.textSize = 13f }
+        secondaryActions.forEach {
+            it.textSize = 13f
+            it.minHeight = dp(36)
+            it.setPadding(dp(12), dp(7), dp(12), dp(7))
+            it.setTextColor(Color.rgb(201, 211, 224))
+        }
         if (compact) (primary + secondaryActions).forEach {
             it.setPadding(dp(8), dp(6), dp(8), dp(6))
             it.textSize = 13f
@@ -2892,13 +2888,15 @@ class MainActivity : Activity() {
         linkRow(primary)
         linkRow(secondaryActions)
         linkRow(listOf(episodeTab, relatedTab))
-        primary.forEach { it.nextFocusDownId = episodeTab.id }
-        secondaryActions.forEach {
-            it.nextFocusUpId = collect.id
-            it.nextFocusDownId = episodeTab.id
+        primary.forEachIndexed { i, action ->
+            action.nextFocusDownId = secondaryActions[minOf(i, 1)].id
+        }
+        secondaryActions.forEachIndexed { i, action ->
+            action.nextFocusUpId = primary[i].id
+            action.nextFocusDownId = episodeTab.id
         }
         listOf(episodeTab, relatedTab).forEach { tab ->
-            tab.nextFocusUpId = play.id
+            tab.nextFocusUpId = if (tab === episodeTab) secondaryActions.first().id else favorite.id
             tab.setOnFocusChangeListener { _, focused ->
                 if (focused) showSection(tab === relatedTab)
                 else tab.background = TvVisual.tab(this, false, tab.isSelected)
@@ -2997,7 +2995,7 @@ class MainActivity : Activity() {
         updater.interrupt()
         social.reset()
         val data = detail ?: return
-        collapseDetailAction = null
+        collapseSynopsis = null
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
         // 新的切集开始前先结束上一次接管遗留的旧会话，避免延迟停止项残留。
@@ -6202,7 +6200,7 @@ class MainActivity : Activity() {
                 else if (hud.visibility == View.VISIBLE && !playError) hidePlaybackOverlay()
                 else returnToDetail()
             "detail" -> {
-                if (collapseDetailAction?.invoke() == true) return
+                if (collapseSynopsis?.invoke() == true) return
                 val previous = detailTrail.pollLast()
                 if (previous == null) showCatalog()
                 else {
