@@ -234,12 +234,22 @@ class MainActivity : Activity() {
     private lateinit var tvTools: TvTools
     private lateinit var updater: AppUpdater
 
+    private val castWork by lazy { PageWork(io, main, { foreground }, { isDestroyed }, { generation }) }
+    private class ActorVisit(val members: List<CastMember>, val index: Int) {
+        var profile: ActorProfile? = null
+        var hot = false
+        var position = 0
+    }
+    private var actorVisit: ActorVisit? = null
+    private var collapseRole: (() -> Boolean)? = null
+
     private data class DetailVisit(
         val detail: Detail,
         val episode: Int,
         val group: Int,
         val cloudProgress: CloudProgress?,
         val cloudScope: Int,
+        val actor: ActorVisit? = null,
     )
 
     private val detailTrail = java.util.ArrayDeque<DetailVisit>()
@@ -671,6 +681,7 @@ class MainActivity : Activity() {
     }
 
     private fun cancelWork() {
+        castWork.cancel()
         pageWork.cancel()
         prefetch.cancelPromotedPreparation()
     }
@@ -697,6 +708,8 @@ class MainActivity : Activity() {
         continuousCatalog = null
         homeFeed?.close()
         homeFeed = null
+        actorVisit = null
+        collapseRole = null
         collapseSynopsis = null
         relatedSection = null
         accountFavoriteButton = null
@@ -2670,7 +2683,149 @@ class MainActivity : Activity() {
         detailResume.resolve(data, library.progress(data.series.id), cloudAccount.signedIn,
             cloudAccount.historyScope, preferCloud)
 
-    private fun showDetail(focusEpisode: Boolean) {
+    private fun buildCast(
+        box: LinearLayout, tab: View, members: List<CastMember>, initial: Int,
+    ): CastStrip {
+        val comic = members.first().actorId.isEmpty()
+        val description = text("", 15f).apply { setPadding(dp(12), dp(8), dp(12), dp(8)) }
+        val reader = ScrollView(this).apply {
+            addView(description)
+            focusStyle(this)
+            visibility = View.GONE
+            nextFocusLeftId = id
+            nextFocusRightId = id
+            nextFocusDownId = id
+            nextFocusUpId = id
+        }
+        lateinit var strip: CastStrip
+        fun close(): Boolean {
+            if (reader.visibility != View.VISIBLE) return false
+            strip.focusCurrent()
+            reader.visibility = View.GONE
+            description.text = ""
+            return true
+        }
+        collapseRole = ::close
+        reader.setOnKeyListener { _, key, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) false
+            else when (key) {
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    val direction = if (key == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
+                    if (!reader.canScrollVertically(direction) && direction < 0) close()
+                    else reader.scrollBy(0, direction * description.lineHeight * 2)
+                    true
+                }
+                else -> false
+            }
+        }
+        val tiles = members.map {
+            val subtitle = when {
+                !comic -> it.subtitle
+                it.introduction.isEmpty() -> "暂无简介"
+                else -> "确认查看 · 含剧透"
+            }
+            CastTile(it.name, it.photo, subtitle)
+        }
+        strip = CastStrip(this, tiles, listOf(tab), false, ::loadCover, initial, {}) { index ->
+            val person = members[index]
+            if (!comic) showActor(ActorVisit(members, index))
+            else if (person.introduction.isNotBlank()) {
+                description.text = getString(R.string.cast_intro, person.name, person.introduction)
+                reader.visibility = View.VISIBLE
+                reader.scrollTo(0, 0)
+                reader.requestFocus()
+                reader.post {
+                    if (reader.hasFocus()) reader.requestRectangleOnScreen(
+                        android.graphics.Rect(0, 0, reader.width, reader.height), true)
+                }
+            }
+        }
+        box.addView(strip)
+        box.addView(reader, lp(-1, dp(106)))
+        return strip
+    }
+
+    private fun showActor(visit: ActorVisit) {
+        val source = detail ?: return
+        invalidatePage()
+        releaseCatalogViews()
+        actorVisit = visit
+        screen = "actor"
+        val actor = visit.members[visit.index]
+        val body = base(actor.name)
+        val scroll = ScrollView(this)
+        body.addView(scroll, lp(-1, 0).apply { weight = 1f })
+        val panel = column()
+        scroll.addView(panel)
+        val header = row()
+        panel.addView(header)
+        val image = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        header.addView(image, lp(dp(78), dp(78)).apply { rightMargin = dp(16) })
+        if (actor.photo.isNotEmpty()) loadCover(image, actor.photo)
+        val bio = text(actor.subtitle, 15f).apply {
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        header.addView(bio)
+        val results = column()
+        panel.addView(results)
+        fun display(profile: ActorProfile) {
+            visit.profile = profile
+            results.removeAllViews()
+            bio.text = profile.description.ifBlank { actor.subtitle }
+            if (profile.works.isEmpty()) {
+                message(results, "暂无参演作品")
+                return
+            }
+            val sorts = row().apply { setPadding(0, dp(12), 0, 0) }
+            results.addView(sorts)
+            val controls = listOf("最新作品", "最热作品").map { label -> addButton(sorts, label) {} }
+            fun render() {
+                controls.forEachIndexed { i, button ->
+                    button.isSelected = visit.hot == (i == 1)
+                    button.setTextColor(if (button.isSelected) accent else white)
+                }
+                if (results.childCount > 1) results.removeViewAt(1)
+                val works = profile.ordered(visit.hot)
+                val tiles = works.map { CastTile(it.series.title, it.series.cover, it.series.badge) }
+                val strip = CastStrip(this, tiles, controls, true, ::loadCover, visit.position,
+                    { visit.position = it }) { index ->
+                    val target = works[index].series
+                    if (target.id == source.series.id) showDetail(false, visit)
+                    else {
+                        if (detailTrail.size >= 10) detailTrail.removeFirst()
+                        detailTrail.addLast(DetailVisit(source, episodeIndex, group,
+                            detailResume.cloud, detailResume.scope, visit))
+                        openDetail(target, fromRelated = true)
+                    }
+                }
+                results.addView(strip)
+                strip.focusCurrent()
+            }
+            controls.forEachIndexed { i, button ->
+                button.setOnClickListener {
+                    visit.hot = i == 1
+                    visit.position = 0
+                    render()
+                }
+            }
+            render()
+        }
+        val profile = visit.profile
+        if (profile != null) display(profile)
+        else {
+            message(results, "正在加载参演作品…")
+            castWork.start({ repository.actorProfile(actor.actorId) }, ::display, {
+                results.removeAllViews()
+                message(results, "参演作品暂时无法加载")
+                addButton(results, "重试") { showActor(visit) }.requestFocus()
+            })
+        }
+    }
+
+    private fun showDetail(focusEpisode: Boolean) = showDetail(focusEpisode, null)
+
+    private fun showDetail(focusEpisode: Boolean, restore: ActorVisit?) {
         invalidatePage()
         releaseCatalogViews()
         screen = "detail"
@@ -2770,17 +2925,28 @@ class MainActivity : Activity() {
         val grid = column()
         content.addView(grid)
         lateinit var section: RelatedWorksView
-        fun showSection(related: Boolean) {
-            grid.visibility = if (related) View.GONE else View.VISIBLE
-            section.visibility = if (related) View.VISIBLE else View.GONE
-            listOf(episodeTab, relatedTab).forEach { tab ->
-                tab.isSelected = related == (tab === relatedTab)
-                tab.background = TvVisual.tab(this, tab.hasFocus(), tab.isSelected)
-                tab.setTextColor(if (tab.isSelected) accent else white)
+        val castBox = column().apply { visibility = View.GONE }
+        content.addView(castBox)
+        lateinit var castTab: TextView
+        var members = emptyList<CastMember>()
+        var strip: CastStrip? = null
+        fun showSection(tab: View) {
+            grid.visibility = if (tab === episodeTab) View.VISIBLE else View.GONE
+            section.visibility = if (tab === relatedTab) View.VISIBLE else View.GONE
+            castBox.visibility = if (tab === castTab) View.VISIBLE else View.GONE
+            listOf(episodeTab, relatedTab, castTab).forEach {
+                it.isSelected = it === tab
+                it.background = TvVisual.tab(this, it.hasFocus(), it.isSelected)
+                it.setTextColor(if (it.isSelected) accent else white)
+            }
+            if (tab === castTab && strip == null && members.isNotEmpty()) {
+                strip = buildCast(castBox, castTab, members, restore?.index ?: 0)
             }
         }
-        episodeTab = addButton(tabs, "选集") { showSection(false) }
-        relatedTab = addButton(tabs, "其他季与相关作品") { showSection(true) }
+        episodeTab = addButton(tabs, "选集") { showSection(episodeTab) }
+        relatedTab = addButton(tabs, "其他季与相关作品") { showSection(relatedTab) }
+        castTab = addButton(tabs, "") { showSection(castTab) }
+        castTab.visibility = View.GONE
         if (progress != null) {
             val status = if (progress.completed) "已看完第 ${resumeIndex + 1} 集"
                 else "上次看到第 ${resumeIndex + 1} 集   ${formatTime(progress.position)}"
@@ -2924,10 +3090,10 @@ class MainActivity : Activity() {
             action.nextFocusUpId = primary[i].id
             action.nextFocusDownId = episodeTab.id
         }
-        listOf(episodeTab, relatedTab).forEach { tab ->
+        listOf(episodeTab, relatedTab, castTab).forEach { tab ->
             tab.nextFocusUpId = if (tab === episodeTab) secondaryActions.first().id else favorite.id
             tab.setOnFocusChangeListener { _, focused ->
-                if (focused) showSection(tab === relatedTab)
+                if (focused) showSection(tab)
                 else tab.background = TvVisual.tab(this, false, tab.isSelected)
             }
         }
@@ -2992,7 +3158,24 @@ class MainActivity : Activity() {
             )
         relatedSection = section
         content.addView(section)
-        showSection(false)
+        showSection(episodeTab)
+        fun offerCast(rows: List<CastMember>) {
+            if (rows.isEmpty()) return
+            members = rows
+            castTab.text = if (rows.first().actorId.isEmpty()) "角色图鉴" else "演员阵容"
+            castTab.visibility = View.VISIBLE
+            linkRow(listOf(episodeTab, relatedTab, castTab))
+        }
+        if (restore != null) {
+            offerCast(restore.members)
+            showSection(castTab)
+        } else {
+            // 等首屏布局完成再查演员，快速进入播放时不发出额外请求。
+            main.postDelayed({
+                if (generation == page && screen == "detail")
+                    castWork.start({ repository.cast(data) }, ::offerCast, {})
+            }, 450)
+        }
         if (cloudAccount.signedIn && cloudAccount.reservationState(false).message == "尚未读取预约记录")
             cloudAccount.refreshReservations()
         loadRelated()
@@ -3002,7 +3185,8 @@ class MainActivity : Activity() {
                 !cloudAccount.favoriteState().loading
         )
             cloudAccount.refreshFavorites()
-        if (focusEpisode)
+        if (restore != null) strip?.focusCurrent()
+        else if (focusEpisode)
             episodes
                 .getOrNull((episodeIndex - group * 20).coerceIn(0, episodes.lastIndex))
                 ?.requestFocus()
@@ -3024,6 +3208,8 @@ class MainActivity : Activity() {
         updater.interrupt()
         social.reset()
         val data = detail ?: return
+        actorVisit = null
+        collapseRole = null
         collapseSynopsis = null
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
@@ -6229,7 +6415,9 @@ class MainActivity : Activity() {
                 if (waitingForFirstFrame) returnToDetail()
                 else if (hud.visibility == View.VISIBLE && !playError) hidePlaybackOverlay()
                 else returnToDetail()
+            "actor" -> showDetail(false, actorVisit)
             "detail" -> {
+                if (collapseRole?.invoke() == true) return
                 if (collapseSynopsis?.invoke() == true) return
                 val previous = detailTrail.pollLast()
                 if (previous == null) showCatalog()
@@ -6239,7 +6427,7 @@ class MainActivity : Activity() {
                     detailResume.scope = previous.cloudScope
                     episodeIndex = previous.episode
                     group = previous.group
-                    showDetail(false)
+                    if (previous.actor != null) showActor(previous.actor) else showDetail(false)
                 }
             }
             else ->
@@ -6295,6 +6483,7 @@ class MainActivity : Activity() {
                 val autoplay = player?.playWhenReady == true && !pausedForLifecycle
                 playEpisode(episodeIndex, position, autoplay)
             }
+            "actor" -> actorVisit?.let(::showActor)
             "detail" -> if (detail != null) showDetail(false)
             else -> showCatalog()
         }
@@ -6313,6 +6502,7 @@ class MainActivity : Activity() {
                 restoreStoppedPage = false
                 when (screen) {
                     "player" -> playEpisode(episodeIndex, startPosition, autoplay = false)
+                    "actor" -> actorVisit?.let(::showActor)
                     "detail" ->
                         if (detail != null) showDetail(false)
                         else
@@ -6345,6 +6535,7 @@ class MainActivity : Activity() {
                         )
                 }
             } else {
+                castWork.resume()
                 pageWork.resume()
             }
             homeFeed?.resume()

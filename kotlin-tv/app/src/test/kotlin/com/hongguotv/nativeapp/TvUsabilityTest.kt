@@ -1,5 +1,6 @@
 package com.hongguotv.nativeapp
 
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -31,6 +32,82 @@ class TvUsabilityTest {
     private fun texts(view: View): List<TextView> =
         if (view is ViewGroup) (0 until view.childCount).flatMap { texts(view.getChildAt(it)) }
         else if (view is TextView) listOf(view) else emptyList()
+
+    @Test
+    fun castLastPageReturnsToPreviousCard() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val tab = View(context).apply { id = View.generateViewId() }
+        val tiles = (1..7).map { CastTile("演员$it", "", "") }
+        val strip = CastStrip(context, tiles, listOf(tab), false, { _, _ -> }, 5, {}, {})
+        strip.focusCurrent()
+        fun move(key: Int) {
+            strip.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(540, View.MeasureSpec.AT_MOST))
+            strip.layout(0, 0, strip.measuredWidth, strip.measuredHeight)
+            val card = strip.findViewById<View>(tab.nextFocusDownId)
+            assertTrue("焦点应在卡片上", card.isFocused)
+            assertTrue(card.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)))
+            assertTrue(strip.findViewById<View>(tab.nextFocusDownId).hasFocus())
+        }
+        move(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertTrue(texts(strip).any { it.text == "演员7" })
+        move(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertTrue((texts(strip).single { it.text == "演员6" }.parent as View).hasFocus())
+    }
+
+    @Test
+    fun castRestoresFocusAndHidesSpoilers() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        val activity = controller.get()
+        try {
+            val library = get(activity, "library") as Library
+            (get(library, "loader") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
+            val account = get(activity, "cloudAccount") as AccountController
+            (get(account, "worker") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
+            ShadowLooper.idleMainLooper()
+            set(activity, "foreground", true)
+            set(activity, "repository", ContentRepository(OkHttpClient.Builder().addInterceptor { chain ->
+                val data = when (chain.request().url.encodedPath) {
+                    "/detail" -> """{"detail_page":{"seriesDetail":{"celebrities":[{"nickname":"演员甲","celebrity_id":"123"}]}}}"""
+                    "/character/123" -> """{"character_(id)/page":{"person_id":"123","videoList":[{"series_id":"222","series_title":"作品甲"}]}}"""
+                    else -> "{}"
+                }
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                    .body(("_ROUTER_DATA = {\"loaderData\":" + data + "}").toResponseBody()).build()
+            }.build()))
+            val root = activity.findViewById<View>(android.R.id.content)
+            fun awaitCast() {
+                val job = activity.javaClass.getDeclaredMethod("getCastWork").apply { isAccessible = true }
+                    .invoke(activity) as PageWork
+                checkNotNull(job.workJob).get(5, TimeUnit.SECONDS)
+                ShadowLooper.idleMainLooper()
+            }
+            fun show(record: String, label: String): View {
+                set(activity, "detail", Detail(Series("111", "测试"), listOf("1"), record))
+                activity.javaClass.getDeclaredMethod("showDetail", Boolean::class.javaPrimitiveType)
+                    .apply { isAccessible = true }.invoke(activity, false)
+                ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS)
+                awaitCast()
+                val tab = texts(root).single { it.text == label }
+                tab.performClick()
+                return root.findViewById<View>(tab.nextFocusDownId).apply { requestFocus() }
+            }
+            val role = show("""{"actor_info":[{"role":"小雨","role_intro":"秘密结局"}]}""", "角色图鉴")
+            assertFalse(texts(root).any { it.text.contains("秘密结局") })
+            role.performClick()
+            assertTrue(texts(root).any { it.text.contains("秘密结局") })
+            activity.onBackPressed()
+            assertFalse(texts(root).any { it.text.contains("秘密结局") })
+            assertTrue(role.hasFocus())
+            show("", "演员阵容").performClick()
+            awaitCast()
+            assertTrue(texts(root).any { it.text == "作品甲" })
+            activity.onBackPressed()
+            assertTrue((texts(root).single { it.text == "演员甲" }.parent as View).hasFocus())
+        } finally {
+            controller.destroy()
+        }
+    }
 
     @Test
     fun nextSeasonBannerDoesNotOpenDialogAndIsRemovedOnCancelAndBackground() {
