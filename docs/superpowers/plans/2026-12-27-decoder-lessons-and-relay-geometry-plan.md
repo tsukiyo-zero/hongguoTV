@@ -17,6 +17,7 @@
 **Files:**
 - Modify: `kotlin-tv/core/src/test/kotlin/com/hongguotv/core/RelayGeometryTest.kt`
 - Modify: `kotlin-tv/core/src/main/kotlin/com/hongguotv/core/RelayGeometry.kt`
+- Modify: `relay/backend/src/test/kotlin/com/hongguotv/relay/SessionTest.kt`（同步输出几何与码率档位期望）
 
 **Step 1: 写失败测试**
 
