@@ -116,6 +116,7 @@ class TvUsabilityTest {
             activity.onBackPressed()
             assertFalse(texts(root).any { it.text.contains("秘密结局") })
             assertTrue(role.hasFocus())
+            assertEquals("detail", get(activity, "screen"))
             role.performClick()
             resumePage()
             assertFalse(texts(root).any { it.text.contains("秘密结局") })
@@ -322,8 +323,9 @@ class TvUsabilityTest {
             assertEquals(toggle.id, comments.nextFocusRightId)
             toggle.performClick()
             assertEquals("收起简介", toggle.text)
-            activity.onBackPressed()
+            toggle.performClick()
             assertEquals("完整简介", toggle.text)
+            assertTrue(toggle.hasFocus())
             val episodes = rows.first { it.text == "选集" }
             val related = rows.first { it.text == "其他季与相关作品" }
             assertEquals(episodes.id, local.nextFocusDownId)
@@ -336,13 +338,17 @@ class TvUsabilityTest {
             assertEquals(View.VISIBLE, grid.visibility)
             assertTrue(episodes.isSelected)
             assertEquals("detail", get(activity, "screen"))
+            toggle.performClick()
+            assertEquals("收起简介", toggle.text)
+            activity.onBackPressed()
+            assertEquals("catalog", get(activity, "screen"))
         } finally {
             controller.destroy()
         }
     }
 
     @Test
-    fun collapseRestoresSynopsisFocusAfterLayoutForClickAndBack() {
+    fun confirmRestoresSynopsisFocusAfterLayout() {
         val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
         try {
             val activity = controller.get()
@@ -363,7 +369,8 @@ class TvUsabilityTest {
             repeat(2) {
                 toggle.performClick()
                 layout()
-                if (it == 0) toggle.performClick() else assertTrue(synopsis.collapse())
+                toggle.performClick()
+                assertEquals("完整简介", toggle.text)
                 layout()
                 assertTrue(back.requestFocus())
                 column.viewTreeObserver.dispatchOnPreDraw()
@@ -411,12 +418,13 @@ class TvUsabilityTest {
         repeat(40) { press(android.view.KeyEvent.KEYCODE_DPAD_DOWN) }
         assertFalse(reader.canScrollVertically(1))
         assertFalse(press(android.view.KeyEvent.KEYCODE_DPAD_DOWN))
-        assertTrue(long.collapse())
+        toggle.performClick()
+        assertEquals("完整简介", toggle.text)
         assertTrue(toggle.hasFocus())
         layout(long)
         assertEquals(initial, long.height)
         assertEquals(0, reader.scrollY)
-        assertFalse(long.collapse())
+        assertFalse(press(KeyEvent.KEYCODE_DPAD_DOWN))
     }
 
     @Test

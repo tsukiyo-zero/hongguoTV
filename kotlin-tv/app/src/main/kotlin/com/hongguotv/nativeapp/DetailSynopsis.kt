@@ -73,7 +73,7 @@ internal class DetailSynopsis(context: Context, description: String) : ScrollVie
         }
     }
 
-    fun collapse(): Boolean {
+    private fun collapse(): Boolean {
         if (!expanded) return false
         expanded = false
         scrollTo(0, 0)

@@ -385,7 +385,6 @@ class MainActivity : Activity() {
     private var detail: Detail? = null
     private var episodeIndex = 0
     private var group = 0
-    private var collapseSynopsis: (() -> Boolean)? = null
     private var player: ExoPlayer? = null
     private var playerDecoderMode = DecoderMode.AUTO
     private var video: RemoteVideo? = null
@@ -712,7 +711,6 @@ class MainActivity : Activity() {
         actorVisit = null
         captureCast = null
         collapseRole = null
-        collapseSynopsis = null
         relatedSection = null
         accountFavoriteButton = null
         homeScreen?.let { homePosition = it.capturePosition() }
@@ -2907,7 +2905,6 @@ class MainActivity : Activity() {
         val synopsisButton = button("完整简介") {}
         actions.addView(synopsisButton)
         synopsis.bind(synopsisButton)
-        collapseSynopsis = synopsis::collapse
         val secondary = row().apply { setPadding(0, dp(6), 0, 0) }
         info.addView(secondary)
         lateinit var episodeTab: TextView
@@ -3229,7 +3226,6 @@ class MainActivity : Activity() {
         actorVisit = null
         captureCast = null
         collapseRole = null
-        collapseSynopsis = null
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
         // 新的切集开始前先结束上一次接管遗留的旧会话，避免延迟停止项残留。
@@ -6437,7 +6433,6 @@ class MainActivity : Activity() {
             "actor" -> showDetail(false, actorVisit)
             "detail" -> {
                 if (collapseRole?.invoke() == true) return
-                if (collapseSynopsis?.invoke() == true) return
                 val previous = detailTrail.pollLast()
                 if (previous == null) showCatalog()
                 else {
