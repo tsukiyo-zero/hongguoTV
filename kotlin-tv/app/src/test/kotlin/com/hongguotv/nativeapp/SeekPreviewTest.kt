@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
@@ -97,6 +99,59 @@ class SeekPreviewTest {
         assertFalse(moves.any { it.second })
     }
 
+    private fun instant(ms: Long, up: Boolean = false, source: Int = InputDevice.SOURCE_KEYBOARD) =
+        KeyEvent(ms, ms, if (up) KeyEvent.ACTION_UP else KeyEvent.ACTION_DOWN,
+            KeyEvent.KEYCODE_DPAD_RIGHT, 0, 0, 8, 0, 0, source)
+
+    @Test fun delayedKeyboardBurstDoesNotCommitFirstTap() {
+        gesture.begin(instant(0), 10000, 90000, 10)
+        gesture.dispatch(instant(0, up = true))
+        var previous = 0L
+        for (ms in listOf(420L, 480L, 540L, 660L, 740L)) {
+            ShadowLooper.idleMainLooper(ms - previous, TimeUnit.MILLISECONDS)
+            assertTrue(commits.isEmpty())
+            assertTrue(gesture.dispatch(instant(ms)))
+            assertTrue(gesture.dispatch(instant(ms, up = true)))
+            previous = ms
+        }
+        assertTrue(gesture.held)
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+        assertEquals(21000L to 0L, commits.single())
+    }
+
+    @Test fun cancellingWhileWaitingForKeyboardRepeatsDropsTheTail() {
+        val now = android.os.SystemClock.uptimeMillis()
+        gesture.begin(instant(now), 10000, 90000, 10)
+        gesture.dispatch(instant(now, up = true))
+        ShadowLooper.idleMainLooper(300, TimeUnit.MILLISECONDS)
+        gesture.cancel()
+        for (time in listOf(420L, 480L, 540L, 700L)) {
+            assertTrue(gesture.dispatch(instant(now + time)))
+            assertTrue(gesture.dispatch(instant(now + time, up = true)))
+        }
+        ShadowLooper.idleMainLooper(1200, TimeUnit.MILLISECONDS)
+        assertNull(commits.single().first)
+        assertFalse(gesture.dispatch(instant(now + 1500)))
+    }
+
+    @Test fun instantRemoteTapKeepsOriginalDeadline() {
+        gesture.begin(instant(0, source = InputDevice.SOURCE_DPAD), 2000, 60000, 10)
+        gesture.dispatch(instant(0, true, InputDevice.SOURCE_DPAD))
+        ShadowLooper.idleMainLooper(185, TimeUnit.MILLISECONDS)
+        assertEquals(12000L to 65L, commits.single())
+    }
+
+    @Test fun delayedKeyboardDoubleTapStillSeeksTwoSteps() {
+        gesture.begin(instant(0), 10000, 90000, 10)
+        gesture.dispatch(instant(0, true))
+        ShadowLooper.idleMainLooper(420, TimeUnit.MILLISECONDS)
+        gesture.dispatch(instant(420))
+        gesture.dispatch(instant(420, true))
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+        assertEquals(30000L to 0L, commits.single())
+        assertFalse(moves.any { it.second })
+    }
+
     @Test fun splitRepeatsShowPreviewAndCommitOnce() {
         splitClicks(12)
         assertTrue(gesture.held)
@@ -156,6 +211,33 @@ class SeekPreviewTest {
         assertFalse(allowed(busy = true))
     }
 
+    @Test fun manualDownloadYieldsToPlaybackAndPrefetch() {
+        assertTrue(PreviewWarmup.canDownload(12000, 1f, false, false))
+        assertFalse(PreviewWarmup.canDownload(11999, 1f, false, false))
+        assertFalse(PreviewWarmup.canDownload(23000, 2f, false, false))
+        assertFalse(PreviewWarmup.canDownload(30000, 1f, true, false))
+        assertFalse(PreviewWarmup.canDownload(30000, 1f, false, true))
+    }
+
+    @Test fun memoryLimitsSurviveRetriesAndResetOnEpisodeChange() {
+        val memory = PreviewMemory()
+        memory.select("a")
+        memory.trim(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        assertTrue(memory.allowWarmup)
+        memory.trim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        memory.select("a")
+        assertFalse(memory.allowWarmup)
+        assertTrue(memory.allowImages)
+        memory.trim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        memory.trim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        memory.select("a")
+        assertFalse(memory.allowImages)
+        assertFalse(memory.allowWarmup)
+        memory.select("b")
+        assertTrue(memory.allowWarmup)
+        assertTrue(memory.allowImages)
+    }
+
     @Test @Config(sdk = [29])
     fun cancelledWarmupSkipsDecodeAndManualRequestStillWorks() {
         val root = FrameLayout(RuntimeEnvironment.getApplication())
@@ -169,8 +251,8 @@ class SeekPreviewTest {
             Bitmap.createBitmap(680, 1200, Bitmap.Config.ARGB_8888)
         }
         view.warm(board, 0)
-        view.cancelWarmup()
-        view.show(root, root, board, 12000, 100000, "")
+        view.cancelDownload()
+        view.show(root, root, board, 12000, 100000, "", true)
         assertEquals(2, tasks.size)
         tasks.first().run()
         ShadowLooper.idleMainLooper()
@@ -193,33 +275,43 @@ class SeekPreviewTest {
         val view = SeekPreview(root.context, { tasks.add(it) }) { _, _ ->
             Bitmap.createBitmap(680, 1200, Bitmap.Config.ARGB_8888)
         }
-        fun show(ms: Long) = view.show(root, root, board, ms, 145000, "")
+        fun show(ms: Long, allowDownload: Boolean = true) = view.show(root, root, board, ms, 145000, "", allowDownload)
+        show(0, false)
+        assertNull(view.parent)
+        assertTrue(tasks.isEmpty())
         view.warm(board, 0)
         assertNull(view.parent)
         show(0)
-        view.cancelWarmup()
         show(25000)
         tasks.single().run()
         ShadowLooper.idleMainLooper()
         assertEquals(View.VISIBLE, view.visibility)
         view.hide()
-        show(35000)
+        show(102000, false)
+        assertEquals(View.GONE, view.visibility)
+        show(35000, false)
         assertEquals(1, tasks.size)
         assertEquals(View.VISIBLE, view.visibility)
         show(102000)
         assertEquals(View.GONE, view.visibility)
         tasks.last().run()
+        view.cancelDownload()
+        ShadowLooper.idleMainLooper()
+        assertEquals(View.GONE, view.visibility)
+        assertFalse(view.failed)
+        show(102000)
+        tasks.last().run()
         view.release()
         ShadowLooper.idleMainLooper()
         assertNull(view.parent)
         assertEquals(View.GONE, view.visibility)
-        assertEquals(2, tasks.size)
+        assertEquals(3, tasks.size)
         val unavailable = SeekPreview(root.context, { it.run() }) { _, _ -> null }
         unavailable.warm(board, 0)
         ShadowLooper.idleMainLooper()
         assertFalse(unavailable.failed)
         assertNull(unavailable.parent)
-        unavailable.show(root, root, board, 0, 145000, "")
+        unavailable.show(root, root, board, 0, 145000, "", true)
         ShadowLooper.idleMainLooper()
         assertTrue(unavailable.failed)
         assertEquals(View.GONE, unavailable.visibility)

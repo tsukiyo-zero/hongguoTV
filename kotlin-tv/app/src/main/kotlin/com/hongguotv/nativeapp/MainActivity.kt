@@ -443,6 +443,7 @@ class MainActivity : Activity() {
     }
 
     private val previewSupported by lazy { SeekPreview.supported(this) }
+    private val previewMemory = PreviewMemory()
     private var preview: SeekPreview? = null
     private val seekGesture = SeekGesture(main, ::previewPosition, ::finishPreview)
 
@@ -450,7 +451,7 @@ class MainActivity : Activity() {
         val board = video?.storyboard ?: return
         val p = player ?: return
         val data = detail ?: return
-        if (preview != null || !foreground || !p.isPlaying || waitingForFirstFrame ||
+        if (preview != null || !previewMemory.allowWarmup || !foreground || !p.isPlaying || waitingForFirstFrame ||
             !playbackReady || playError || sleepStopped || relaySessionId != null || readySince == 0L ||
             seekGesture.target != null || pendingSeek != null
         ) return
@@ -472,10 +473,15 @@ class MainActivity : Activity() {
         seekFeedback = SeekSteps.feedback(position - p.currentPosition)
         seekFeedbackUntil = android.os.SystemClock.uptimeMillis() + 1000
         showHud()
-        if (!held) return
+        if (!held || !previewMemory.allowImages) return
         val board = video?.storyboard ?: return
+        val allowDownload = foreground && !waitingForFirstFrame && p.playbackState == Player.STATE_READY &&
+            PreviewWarmup.canDownload(
+                p.bufferedPosition - p.currentPosition, p.playbackParameters.speed, p.isLoading, prefetch.running,
+            )
+        if (!allowDownload && preview == null) return
         val overlay = preview ?: SeekPreview(this).also { preview = it }
-        overlay.show(root, hud, board, position, p.duration.coerceAtLeast(1), formatTime(position))
+        overlay.show(root, hud, board, position, p.duration.coerceAtLeast(1), formatTime(position), allowDownload)
     }
 
     private fun finishPreview(position: Long?, delay: Long) {
@@ -492,6 +498,10 @@ class MainActivity : Activity() {
 
     private fun releasePreview() {
         seekGesture.cancel()
+        releasePreviewImages()
+    }
+
+    private fun releasePreviewImages() {
         preview?.release()
         preview = null
     }
@@ -3324,6 +3334,7 @@ class MainActivity : Activity() {
         val selectedIndex = index.coerceIn(0, data.episodes.lastIndex)
         releasePreview()
         val selectedEpisodeId = data.episodes[selectedIndex]
+        previewMemory.select(selectedEpisodeId)
         val maxQuality = library.maxQuality
         val preparedRelay =
             if (position == 0L && !recovering) {
@@ -3664,6 +3675,7 @@ class MainActivity : Activity() {
 
             override fun onPlaybackStateChanged(state: Int) {
                 if (!active()) return
+                if (state == Player.STATE_BUFFERING) preview?.cancelDownload()
                 if (state == Player.STATE_READY) {
                     if (!p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
                         playerFailure(
@@ -3724,12 +3736,12 @@ class MainActivity : Activity() {
             }
 
             override fun onIsLoadingChanged(isLoading: Boolean) {
-                if (active() && isLoading) preview?.cancelWarmup()
+                if (active() && isLoading) preview?.cancelDownload()
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (active()) {
-                    if (!playing) preview?.cancelWarmup()
+                    if (!playing) preview?.cancelDownload()
                     if (hud.visibility == View.VISIBLE) showHud()
                     syncMediaSession()
                 }
@@ -3799,7 +3811,7 @@ class MainActivity : Activity() {
     }
 
     private fun cancelPrefetch() {
-        preview?.cancelWarmup()
+        preview?.cancelDownload()
         cancelPrefetchState(keepPrepared = false)
     }
 
@@ -4068,6 +4080,7 @@ class MainActivity : Activity() {
     /** 保留各播放来源的资源交接顺序，只统一下一集的界面和恢复状态。 */
     private fun resetQueuedPlayback(title: String, completed: Boolean) {
         releasePreview()
+        detail?.episodes?.getOrNull(episodeIndex)?.let(previewMemory::select)
         main.removeCallbacks(seekRunnable)
         holdSpeed.cancel()
         relayCurrentCompleted = false
@@ -6724,7 +6737,12 @@ class MainActivity : Activity() {
         super.onTrimMemory(level)
         if (::artwork.isInitialized) artwork.trimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            releasePreview()
+            // 内存紧张时释放图像，保留正在操作的时间定位和返回取消能力。
+            previewMemory.trim(level)
+            if (BuildConfig.DEBUG && screen == "player") android.util.Log.d(
+                "HongguoTV", "Seek preview trim level=$level warmup=${previewMemory.allowWarmup} images=${previewMemory.allowImages}",
+            )
+            releasePreviewImages()
             cancelPrefetch()
         }
     }

@@ -2,11 +2,13 @@
 package com.hongguotv.nativeapp
 
 import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.*
 import android.os.Build
 import android.os.Handler
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
@@ -35,23 +37,30 @@ internal class SeekGesture(
     private var step = 0L
     private var clicks = 0
     private var releasedAt = -1L
+    private var keyboard = false
+    private var burstStart = 0L
+    private var releaseWait = 0L
     var held = false
         private set
 
     private val watchdog = Runnable { finish(false, 0) }
-    // 蓝叠可能将长按拆成瞬时点击。留出一个短间隔区分双击与密集连发，
-    // 等待时间计入原有 250ms 定位合并窗口，真实长按抬起仍立即提交。
+    // 部分键盘先发一次瞬时点击，约 420ms 后才开始连发。只延长这类首击的等待，
+    // 遥控器仍用原来的 250ms 合并窗口，标准长按抬起立即定位。
     private val clickGap = 185L
+    private val keyboardGap = 600L
     // 蓝叠在绘制和返回时可能把旧连发推迟一百多毫秒，须等按键流安静后再接收同向新操作。
     private val cancelGap = 300L
     private val endClicks = Runnable {
         if (!held && clicks == 2) move(step)
-        finish(false, if (held) 0 else (250 - clickGap - (releasedAt - started)).coerceAtLeast(0))
+        finish(false, if (held) 0 else (250 - releaseWait - (releasedAt - started)).coerceAtLeast(0))
     }
 
     fun begin(event: KeyEvent, base: Long, duration: Long, seconds: Int) {
         key = event.keyCode
         started = event.eventTime
+        burstStart = started
+        keyboard = event.isFromSource(InputDevice.SOURCE_KEYBOARD) || event.deviceId == -1
+        releaseWait = 0L
         limit = (duration - 500).coerceAtLeast(0)
         held = false
         clicks = 1
@@ -111,18 +120,22 @@ internal class SeekGesture(
         if (event.isCanceled) {
             finish(true, 0)
         } else if (down) {
-            if (releasedAt >= 0 && (now - releasedAt > clickGap ||
-                    (!held && clicks == 2 && now - started > 260))) {
-                endClicks.run()
-                return false
+            if (releasedAt >= 0) {
+                if (now - releasedAt > releaseWait || (!held && clicks == 2 && now - burstStart > 260)) {
+                    endClicks.run()
+                    return false
+                }
+                // 首击与键盘连发之间的系统延迟不计入密集点击判定。
+                if (clicks == 1 && now - releasedAt > clickGap) burstStart = now
+                clicks++
             }
-            if (releasedAt >= 0) clicks++
             if (releasedAt < 0 || clicks >= 3) repeatAt(now)
             releasedAt = -1
             main.postDelayed(watchdog, 900)
         } else if (clicks > 1 || (!held && now - started <= 40)) {
             releasedAt = now
-            main.postDelayed(endClicks, clickGap)
+            releaseWait = if (keyboard && clicks == 1) keyboardGap else clickGap
+            main.postDelayed(endClicks, releaseWait)
         } else {
             finish(false, if (held) 0 else (250 - (now - started)).coerceAtLeast(0))
         }
@@ -138,7 +151,11 @@ internal class SeekGesture(
         main.removeCallbacks(endClicks)
         if (cancel) {
             suppressedKey = key
-            suppressUntil = if (clicks > 1) android.os.SystemClock.uptimeMillis() + cancelGap else -1
+            suppressUntil = when {
+                clicks > 1 -> android.os.SystemClock.uptimeMillis() + cancelGap
+                releasedAt >= 0 && keyboard -> releasedAt + keyboardGap
+                else -> -1
+            }
         }
         val position = target
         target = null
@@ -147,14 +164,40 @@ internal class SeekGesture(
     }
 }
 
+/** 同一集恢复或重试保留内存限制，真正切集才重新允许取图。 */
+internal class PreviewMemory {
+    private var episode: String? = null
+    var allowWarmup = true
+        private set
+    var allowImages = true
+        private set
+
+    fun select(id: String) {
+        if (episode == id) return
+        episode = id
+        allowWarmup = true
+        allowImages = true
+    }
+
+    fun trim(level: Int) {
+        if (level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
+        allowWarmup = false
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) allowImages = false
+    }
+}
+
 internal object PreviewWarmup {
+    fun canDownload(bufferedMs: Long, speed: Float, loading: Boolean, prefetching: Boolean): Boolean =
+        !loading && !prefetching && speed > 0 && bufferedMs / speed >= 12000
+
     // 先检查播放器状态，首播、缓冲和预加载期间不额外查询系统能力及网络。
     inline fun allowed(
         stableMs: Long, remainingMs: Long, bufferedMs: Long, speed: Float,
         loading: Boolean, prefetching: Boolean, needsNext: Boolean, canFetch: () -> Boolean,
     ): Boolean =
-        !loading && !prefetching && stableMs >= 3500 && speed > 0 &&
-            bufferedMs / speed >= 12000 && remainingMs / speed >= 15000 &&
+        stableMs >= 3500 && canDownload(bufferedMs, speed, loading, prefetching) &&
+            remainingMs / speed >= 15000 &&
             (!needsNext || remainingMs / speed > com.hongguotv.core.PrefetchPolicy.DEFAULT_WINDOW_MS + 5000) &&
             canFetch()
 }
@@ -186,13 +229,24 @@ internal class SeekPreview @JvmOverloads constructor(
         }
     }
 
-    fun cancelWarmup() {
-        if (latest == null && pending != null) clear()
+    fun cancelDownload() {
+        if (pending != null) clear()
     }
 
-    fun show(root: FrameLayout, hud: View, board: SeekStoryboard, position: Long, duration: Long, time: String) {
+    fun show(
+        root: FrameLayout, hud: View, board: SeekStoryboard, position: Long, duration: Long,
+        time: String, allowDownload: Boolean,
+    ) {
         if (failed || Build.VERSION.SDK_INT < 29) return
         val frame = board.frame(position)
+        // 播放器忙时仍可读缓存。跨拼图只隐藏旧图，退回原区间还能复用。
+        if (!allowDownload) {
+            cancelDownload()
+            if (sheet != frame.url || bitmap == null) {
+                visibility = GONE
+                return
+            }
+        }
         latest = frame
         label = time
         fraction = position.toFloat() / duration
@@ -216,6 +270,7 @@ internal class SeekPreview @JvmOverloads constructor(
         sheet = frame.url
         val call = client.newCall(Request.Builder().url(frame.url).build())
         pending = call
+        if (BuildConfig.DEBUG) android.util.Log.d("HongguoTV", "Seek preview request manual=${latest != null}")
         executor.execute {
             val image = try {
                 if (call.isCanceled()) null else decode(call, board)
