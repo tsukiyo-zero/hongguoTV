@@ -362,9 +362,6 @@ class MainActivity : Activity() {
     private var rankSubtitle: TextView? = null
     private val tabState = mutableMapOf<Int, CatalogState>()
     private val tabFocus = mutableMapOf<Int, String>()
-    private fun continuing() = tab == 4 && librarySources.continueWatching
-    private var watchRows = emptyList<WatchEntry>()
-    private fun trackingRows() = WatchEntry.merge(library.history(), cloudAccount.historyRows(), library::watched)
     private val nav = mutableListOf<View>()
     private val navigation by lazy {
         CatalogNavigation(main, nav, { tab }, { screen == "catalog" }, ::switchTab)
@@ -530,9 +527,6 @@ class MainActivity : Activity() {
                     if (focusedTab >= 0) nav.getOrNull(focusedTab)?.requestFocus()
                 }
             }
-            if (screen == "catalog" && continuing() && library.isLoaded && watchRows != trackingRows()) {
-                navigation.restoreAfterRefresh(sourceButtons, reservationFilters, { historyManage }) { showCatalog(focusNav = it) }
-            }
             homeFeed?.refreshAccountLabel()
             relatedSection?.refreshLabels()
             detail?.series?.let {
@@ -689,7 +683,6 @@ class MainActivity : Activity() {
     }
 
     private fun releaseCatalogViews() {
-        watchRows = emptyList()
         settingsSidebar = emptyList()
         settingsRows = emptyList()
         searchSuggestions?.close()
@@ -814,11 +807,11 @@ class MainActivity : Activity() {
     private fun inlineHomeFilters() =
         tab == 0 && resources.configuration.fontScale <= 1.2f && widthDp() >= 1200
 
-    private fun isAccountHistory() = tab == 4 && !continuing() && librarySources.accountHistory
+    private fun isAccountHistory() = tab == 4 && librarySources.accountHistory
 
     private fun isAccountFavorites() = tab == 3 && librarySources.accountFavorites
 
-    private fun isLocalHistory() = tab == 4 && !continuing() && !librarySources.accountHistory
+    private fun isLocalHistory() = tab == 4 && !librarySources.accountHistory
 
     private fun isLocalFavorites() = tab == 3 && !librarySources.accountFavorites
 
@@ -867,21 +860,14 @@ class MainActivity : Activity() {
 
     private fun switchLibrarySource(account: Boolean) {
         if (tab == 3) librarySources.accountFavorites = account
-        else {
-            librarySources.continueWatching = false
-            librarySources.accountHistory = account
-        }
-        reloadLibrarySource()
-    }
-
-    private fun reloadLibrarySource() {
+        else librarySources.accountHistory = account
         page = 1
         catalogFocus = ""
         catalog = emptyList()
         tabState.remove(tab)
         tabFocus.remove(tab)
         showCatalog()
-        sourceButtons.firstOrNull { it.isSelected }?.requestFocus()
+        sourceButtons.getOrNull(if (account) 1 else 0)?.requestFocus()
         refreshAccountSection()
     }
 
@@ -937,7 +923,7 @@ class MainActivity : Activity() {
         screen = "catalog"
         releaseCatalogViews()
         val container = base()
-        if (tab != 0 && !continuing() && foreground && library.isLoaded && !favoriteMonitor.running)
+        if (tab != 0 && foreground && library.isLoaded && !favoriteMonitor.running)
             main.post { if (foreground && screen == "catalog") favoriteMonitor.check() }
         val top = row().apply { setPadding(0, 0, 0, dp(8)) }
         val brand = row()
@@ -1230,7 +1216,7 @@ class MainActivity : Activity() {
                 favoriteCheck =
                     addButton(heading, "检查更新") { favoriteMonitor.check(force = true) }
                         .apply { nextFocusUpId = nav[tab].id }
-            if (tab == 4 && !continuing()) {
+            if (tab == 4) {
                 lateinit var filterButton: TextView
                 filterButton = addButton(heading, "筛选 · ${historyFilter().label}") {
                     val source = isAccountHistory()
@@ -1296,19 +1282,13 @@ class MainActivity : Activity() {
             if (tab == 3 || tab == 4) {
                 val account =
                     if (tab == 3) librarySources.accountFavorites else librarySources.accountHistory
-                if (tab == 4) {
-                    sourceButtons += addLibraryOption(sources, "继续追看", continuing(), sourceButtons) {
-                        librarySources.continueWatching = true
-                        reloadLibrarySource()
-                    }
-                }
                 listOf(false, true).forEach { remote ->
                     sourceButtons +=
                         addLibraryOption(
                                 sources,
                                 if (tab == 3) if (remote) "账户收藏" else "本机收藏"
                                 else if (remote) "账户历史" else "本机历史",
-                                !continuing() && account == remote,
+                                account == remote,
                                 sourceButtons,
                             ) {
                                 switchLibrarySource(remote)
@@ -1333,12 +1313,6 @@ class MainActivity : Activity() {
                             }
                 }
             }
-            if (tab == 4 && widthDp() < 900) {
-                for (button in sourceButtons + (2 until heading.childCount).map { heading.getChildAt(it) }) {
-                    (button as TextView).textSize = if (widthDp() < 720) 11f else 13f
-                    button.setPadding(dp(5), dp(8), dp(5), dp(8))
-                }
-            }
             val tabs = if (tab == 5) reservationFilters else sourceButtons
             val selected = tabs.first { it.isSelected }
             val actions = (2 until heading.childCount).map { heading.getChildAt(it) }
@@ -1352,31 +1326,6 @@ class MainActivity : Activity() {
             }
             actions.firstOrNull()?.nextFocusLeftId = selected.id
             nav.forEach { it.nextFocusDownId = selected.id }
-        }
-        if (continuing()) {
-            val upper = sourceButtons.first { it.isSelected }
-            favoriteMonitor.stop()
-            watchRows = trackingRows()
-            if (watchRows.isEmpty()) {
-                val empty = column().apply { gravity = Gravity.CENTER }
-                container.addView(empty, lp(-1, 0).apply { weight = 1f })
-                empty.addView(text("还没有正在追看的剧集", 22f))
-                empty.addView(text("开始观看后，未看完的剧集会出现在这里", 15f, muted).apply {
-                    setPadding(0, dp(10), 0, dp(20))
-                })
-                val find = addButton(empty, "去找剧") { switchTab(1) }
-                sourceButtons.forEach { it.nextFocusDownId = find.id }
-                find.nextFocusUpId = upper.id
-                if (focusNav) nav[tab].requestFocus() else find.requestFocus()
-            } else {
-                val restore = watchRows.any { it.id == catalogFocus }
-                val hub = WatchHub(this, watchRows, catalogFocus, ::loadCover, { catalogFocus = it }) { series, resume ->
-                    openDetail(series, resume = resume, resumeLatest = true)
-                }
-                container.addView(hub, lp(-1, 0).apply { weight = 1f })
-                hub.enter(upper, sourceButtons, nav[tab], focusNav, restore)
-            }
-            return
         }
         val body = column()
         catalogBody = body
@@ -1581,7 +1530,7 @@ class MainActivity : Activity() {
             if (focusType) typeButtons[library.contentType]?.requestFocus()
             else if (collectionBack != null && !focusNav) collectionBack?.requestFocus()
             else if (sourceButtons.isNotEmpty() && !focusNav)
-                sourceButtons.first { it.isSelected }
+                sourceButtons[if (isAccountHistory() || isAccountFavorites()) 1 else 0]
                     .requestFocus()
             else if (focusNav || resumeCards.isEmpty()) nav[tab].requestFocus()
             else resumeCards.first().requestFocus()
@@ -1797,7 +1746,7 @@ class MainActivity : Activity() {
                 if (index < count)
                     (searchInput?.id
                         ?: sourceButtons
-                            .firstOrNull { it.isSelected }
+                            .getOrNull(if (isAccountHistory() || isAccountFavorites()) 1 else 0)
                             ?.id
                         ?: collectionBack?.id
                         ?: reservationFilters.getOrNull(if (reservationOnline) 0 else 1)?.id
@@ -1856,7 +1805,7 @@ class MainActivity : Activity() {
                     ?: cards.first().id
         }
         if (sourceButtons.isNotEmpty()) {
-            val selected = sourceButtons.first { it.isSelected }
+            val selected = sourceButtons[if (isAccountHistory() || isAccountFavorites()) 1 else 0]
             nav.forEach { it.nextFocusDownId = selected.id }
             sourceButtons.forEach { it.nextFocusDownId = cards.first().id }
             favoriteCheck?.nextFocusDownId = selected.id
@@ -1913,7 +1862,7 @@ class MainActivity : Activity() {
 
     private fun renderHistory(body: LinearLayout, preview: SeriesPreview, focusNav: Boolean) {
         val remote = isAccountHistory()
-        val upper = sourceButtons.first { it.isSelected }
+        val upper = sourceButtons[if (remote) 1 else 0]
         continuousKey = "history:${cloudAccount.historyScope}:$remote:${historyFilter()}"
         lateinit var browser: ContinuousCatalogView
         fun endLabel() = when {
@@ -1937,8 +1886,7 @@ class MainActivity : Activity() {
                 browser.historyEnd = endLabel()
                 browser.append(catalog.drop(previous), cloudAccount.historyAvailable)
                 if (previous == 0) {
-                    sourceButtons.forEach { it.nextFocusDownId = if (catalog.isEmpty()) it.id else browser.grid.id }
-                    if (catalog.isNotEmpty()) browser.next.nextFocusUpId = browser.grid.id
+                    sourceButtons.forEach { it.nextFocusDownId = if (catalog.isEmpty()) it.id else browser.historyEntry.id }
                 }
             }
         }
@@ -1959,6 +1907,14 @@ class MainActivity : Activity() {
             catalogFocus = item.id
             quickActions(item, anchor)
         }, ::loadOlder)
+        browser.enableRecentHistory { item ->
+            val cloud = if (remote) cloudAccount.progress(item.id) else null
+            val local = if (remote) null else library.progress(item.id)
+            val hint = cloud?.let { ViewingHint.cloud(it) }
+                ?: local?.let { ViewingHint.local(it, library.watched(item.id)) }
+                ?: ViewingHint(item, 0, 0, 0, false)
+            RecentHistoryCard(this, hint, cloud?.duration ?: local?.duration ?: 0L, ::loadCover)
+        }
         continuousCatalog = browser
         body.addView(browser, lp(-1, 0).apply { weight = 1f })
         val position = catalogFocus.takeIf { it.isNotBlank() }?.let { id ->
@@ -1967,11 +1923,10 @@ class MainActivity : Activity() {
         val available = remote && cloudAccount.historyAvailable
         browser.historyEnd = endLabel()
         browser.show(catalog, available, position)
-        sourceButtons.forEach { it.nextFocusDownId = if (catalog.isEmpty()) browser.next.id else browser.grid.id }
-        browser.next.nextFocusUpId = if (catalog.isEmpty()) upper.id else browser.grid.id
+        sourceButtons.forEach { it.nextFocusDownId = browser.historyEntry.id }
         if (focusNav) nav[tab].requestFocus()
-        else if (catalog.isEmpty()) upper.requestFocus() else browser.enter()
-        if (available && catalog.size < 6) browser.requestMore(false)
+        else if (catalog.isEmpty()) upper.requestFocus() else browser.enter(position?.id)
+        if (available && catalog.size < 9) browser.requestMore(false)
     }
 
     private fun renderContinuousDiscovery(

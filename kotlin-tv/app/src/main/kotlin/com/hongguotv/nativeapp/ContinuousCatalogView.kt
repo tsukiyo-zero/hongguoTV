@@ -25,6 +25,80 @@ internal class ContinuousCatalogView(
 ) : LinearLayout(context) {
     data class Position(val id: String, val top: Int)
 
+    // 历史页的前三条独立展示，网格和分页只处理余下记录。
+    private val recent = mutableListOf<Series>()
+    private var recentRow: LinearLayout? = null
+    private var recentCard: ((Series) -> View)? = null
+    private var recentIndex = 0
+    val historyEntry get() = recentRow?.getChildAt(0) ?: next
+
+    fun enableRecentHistory(factory: (Series) -> View) {
+        recentCard = factory
+        recentRow = LinearLayout(context).apply {
+            weightSum = 3f
+            visibility = GONE
+            this@ContinuousCatalogView.addView(this, 0, LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
+        }
+    }
+
+    private fun addEntries(items: List<Series>) {
+        val seen = entries.mapTo(HashSet()) { it.id }
+        recent.mapTo(seen) { it.id }
+        val row = recentRow
+        for (item in items) {
+            if (!seen.add(item.id)) continue
+            if (row == null || recent.size >= 3) {
+                entries.add(item)
+                continue
+            }
+            val slot = recent.size
+            recent.add(item)
+            val card = requireNotNull(recentCard)(item)
+            card.id = View.generateViewId()
+            card.tag = item.id
+            card.isFocusableInTouchMode = true
+            card.nextFocusUpId = upper.id
+            card.setOnClickListener { open(item) }
+            card.setOnLongClickListener { more(item, it); true }
+            card.setOnFocusChangeListener { v, focus ->
+                v.foreground = if (focus) TvStyle.shape(context, Color.TRANSPARENT, TvStyle.accent) else null
+                if (focus) {
+                    recentIndex = slot
+                    selected(item)
+                }
+            }
+            card.setOnKeyListener { v, key, event ->
+                if (key == KeyEvent.KEYCODE_MENU) {
+                    if (event.action == KeyEvent.ACTION_UP) more(item, v)
+                    return@setOnKeyListener true
+                }
+                if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+                when (key) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> row.getChildAt(slot - 1)?.requestFocus()
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> row.getChildAt(slot + 1)?.requestFocus()
+                    KeyEvent.KEYCODE_DPAD_UP -> upper.requestFocus()
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (entries.isNotEmpty()) {
+                            grid.requestFocus()
+                            grid.setSelection(0)
+                        } else if (available) {
+                            next.requestFocus()
+                            if (!failed) requestMore(true)
+                        }
+                    }
+                    else -> return@setOnKeyListener false
+                }
+                true
+            }
+            row.visibility = VISIBLE
+            row.addView(card, LayoutParams(0, -2, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+        }
+        if (row != null) {
+            grid.isFocusable = entries.isNotEmpty()
+            next.nextFocusUpId = if (entries.isNotEmpty()) grid.id else if (recent.isEmpty()) upper.id else historyEntry.id
+        }
+    }
+
     private val entries = mutableListOf<Series>()
     private val ids = mutableMapOf<String, Long>()
     private var nextId = 0L
@@ -81,7 +155,7 @@ internal class ContinuousCatalogView(
                 navigating = false
                 onBrowsePosition?.invoke(0)
                 grid.setSelection(0)
-                grid.requestFocus()
+                if (recent.isEmpty()) grid.requestFocus() else historyEntry.requestFocus()
             } else upper.requestFocus()
         }
     private val cards =
@@ -135,7 +209,7 @@ internal class ContinuousCatalogView(
                     id: Long,
                 ) {
                     if (closed) return
-                    entries.getOrNull(position)?.let(selected)
+                    if (recentRow == null || grid.hasFocus()) entries.getOrNull(position)?.let(selected)
                     paintFocus()
                     if (grid.hasFocus()) onBrowsePosition?.invoke(position)
                     if (
@@ -148,6 +222,7 @@ internal class ContinuousCatalogView(
             }
         grid.setOnFocusChangeListener { _, focus ->
             paintFocus()
+            if (focus && recentRow != null) entries.getOrNull(grid.selectedItemPosition)?.let(selected)
             onGridFocus?.invoke(focus)
         }
         grid.setOnKeyListener { _, key, event ->
@@ -168,7 +243,7 @@ internal class ContinuousCatalogView(
                     }
                     key == KeyEvent.KEYCODE_DPAD_UP &&
                         grid.selectedItemPosition in 0 until columns -> {
-                        upper.requestFocus()
+                        (recentRow?.getChildAt(recentIndex) ?: upper).requestFocus()
                         true
                     }
                     key == KeyEvent.KEYCODE_DPAD_DOWN &&
@@ -239,14 +314,15 @@ internal class ContinuousCatalogView(
     var historyEnd: String? = null
 
     private fun paintStatus() {
+        val total = entries.size + recent.size
         status.text =
             when {
-                !available && historyEnd != null -> "已显示 ${entries.size} 部 · $historyEnd"
-                entries.isEmpty() && !available -> "暂无结果，可切换分类或搜索词"
-                busy -> "已加载 ${entries.size} 部 · 正在加载…"
+                !available && historyEnd != null -> "已显示 $total 部 · $historyEnd"
+                total == 0 && !available -> "暂无结果，可切换分类或搜索词"
+                busy -> "已加载 $total 部 · 正在加载…"
                 failed -> "加载失败$failureReason，已保留列表 · 按「重试加载」重试"
-                available -> "已加载 ${entries.size} 部 · 向下浏览继续加载"
-                else -> "共 ${entries.size} 部 · 已加载完毕"
+                available -> "已加载 $total 部 · 向下浏览继续加载"
+                else -> "共 $total 部 · 已加载完毕"
             }
         next.text =
             when {
@@ -283,7 +359,11 @@ internal class ContinuousCatalogView(
 
     fun show(items: List<Series>, hasMore: Boolean, position: Position? = null) {
         entries.clear()
-        entries.addAll(items.distinctBy { it.id })
+        recent.clear()
+        recentRow?.removeAllViews()
+        recentRow?.visibility = GONE
+        addEntries(items)
+        recentIndex = recent.indexOfFirst { it.id == position?.id }.coerceAtLeast(0)
         available = hasMore
         busy = false
         failed = false
@@ -292,7 +372,7 @@ internal class ContinuousCatalogView(
         paintStatus()
         val index = entries.indexOfFirst { it.id == position?.id }.coerceAtLeast(0)
         grid.setSelection(if (entries.isEmpty()) AdapterView.INVALID_POSITION else index)
-        entries.getOrNull(index)?.let(selected)
+        if (recentRow == null) entries.getOrNull(index)?.let(selected)
         post {
             if (closed) return@post
             if (position != null && index > 0)
@@ -302,7 +382,8 @@ internal class ContinuousCatalogView(
     }
 
     fun capture(): Position? =
-        entries.getOrNull(grid.selectedItemPosition)?.let {
+        recent.getOrNull(recentIndex)?.takeIf { recentRow?.hasFocus() == true }?.let { Position(it.id, 0) }
+            ?: entries.getOrNull(grid.selectedItemPosition)?.let {
             Position(it.id, grid.selectedView?.top ?: 0)
         } ?: restorePosition
 
@@ -322,9 +403,9 @@ internal class ContinuousCatalogView(
 
     fun append(items: List<Series>, hasMore: Boolean) {
         if (closed) return
-        val seen = entries.mapTo(HashSet()) { it.id }
+        val firstRecent = recent.size
         val firstNew = entries.size
-        entries.addAll(items.filter { seen.add(it.id) })
+        addEntries(items)
         available = hasMore
         busy = false
         failed = false
@@ -333,7 +414,9 @@ internal class ContinuousCatalogView(
         enterAdded = false
         cards.notifyDataSetChanged()
         paintStatus()
-        if (focusAdded && entries.size > firstNew) {
+        if (recent.size > firstRecent && next.hasFocus()) {
+            recentRow?.getChildAt(firstRecent)?.requestFocus()
+        } else if (focusAdded && entries.size > firstNew) {
             grid.setSelection(firstNew)
             grid.requestFocus()
         } else if (!available && next.hasFocus()) {
@@ -359,8 +442,10 @@ internal class ContinuousCatalogView(
         paintStatus()
     }
 
-    fun enter() {
-        grid.requestFocus()
+    fun enter(historyId: String? = null) {
+        if (recent.isNotEmpty() && entries.none { it.id == historyId }) {
+            recentRow?.getChildAt(recentIndex)?.requestFocus()
+        } else grid.requestFocus()
     }
 
     fun close() {

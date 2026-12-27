@@ -337,86 +337,66 @@ class TvUsabilityTest {
     }
 
     @Test
-    fun watchHubLivesUnderHistoryAndPreservesBothHistorySources() {
+    fun historyKeepsTwoSourcesAndShowsRecentOnlyOnce() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
         try {
             val library = get(activity, "library") as Library
             (get(library, "loader") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
             ShadowLooper.idleMainLooper()
-            val switch = MainActivity::class.java.getDeclaredMethod("switchTab", Int::class.javaPrimitiveType)
-                .apply { isAccessible = true }
-            switch.invoke(activity, 4)
-            fun tab(index: Int) = (get(activity, "nav") as List<*>)[index] as TextView
-            val root = get(activity, "root") as View
-            assertEquals(7, (get(activity, "nav") as List<*>).size)
-            assertEquals(tab(1).id, tab(0).nextFocusRightId)
-            fun sources() = (get(activity, "sourceButtons") as List<*>).map { it as TextView }
-            assertEquals(listOf("继续追看", "本机历史", "账户历史"), sources().map { it.text.toString() })
-            sources()[0].performClick()
-            assertTrue(texts(root).any { it.text == "去找剧" })
-            library.save(BackupProgress(Series("123", "追剧测试"), "456", 2, 15000, 60000, false, 100000))
-            switch.invoke(activity, 4)
-            assertTrue(texts(root).any { it.text == "追剧测试" })
-            assertEquals(sources()[0].id, tab(4).nextFocusDownId)
-            assertEquals("继续观看", root.findViewById<TextView>(sources()[0].nextFocusDownId).text.toString())
-            for (i in listOf(1, 2, 0)) {
-                sources()[i].performClick()
-                assertTrue(sources()[i].isSelected)
-                assertTrue(sources()[i].hasFocus())
-            }
+            for (i in 1..5) library.save(BackupProgress(Series("$i", "测试剧$i"), "456", 2, 15000, 60000, false, 100000L + i))
+            MainActivity::class.java.getDeclaredMethod("switchTab", Int::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(activity, 4)
+            val sources = (get(activity, "sourceButtons") as List<*>).map { it as TextView }
+            assertEquals(listOf("本机历史", "账户历史"), sources.map { it.text.toString() })
+            val browser = get(activity, "continuousCatalog") as ContinuousCatalogView
+            assertEquals(2, browser.grid.count)
+            assertEquals(library.history().first().series.id, browser.historyEntry.tag)
+            assertEquals(browser.historyEntry.id, sources.first().nextFocusDownId)
+            assertEquals(library.history().drop(3).map { it.series.id },
+                (0 until browser.grid.count).map { (browser.grid.getItemAtPosition(it) as Series).id })
         } finally {
             controller.destroy()
         }
     }
 
     @Test
-    fun watchHubMergesBeforeFilteringAndPrefersLocalOnTies() {
-        fun local(id: String) = BackupProgress(Series(id, id), "1", 0, 100, 200, false, 10)
-        fun cloud(id: String, time: Long, end: Boolean = false) =
-            CloudProgress(Series(id, id), "2", 1, if (end) 200 else 120, 200, time, 2)
-        val rows = WatchEntry.merge(
-            listOf("a", "b", "c", "d").map(::local),
-            listOf(cloud("a", 10), cloud("b", 11), cloud("c", 12, true), cloud("e", 9)),
-        ) { it == "d" }
-        assertEquals(listOf("b", "a", "e"), rows.map { it.id })
-        assertEquals(1, rows.first().hint.index)
-        assertEquals(0, rows[1].hint.index)
-        assertEquals(0.5f, rows[1].fraction)
-    }
-
-    @Test
-    fun watchHubMovesAcrossPagesAndOpensSelectedSeries() {
+    fun recentCardsKeepFocusAcrossPagingAndResumeById() {
         val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
         try {
             val context = controller.get()
-            val rows = WatchEntry.merge((1..9).map {
-                BackupProgress(Series("$it", "测试剧$it"), "1", 0, 10, 100, false, 100L - it)
-            }, emptyList()) { false }
-            var selected = ""
+            val upper = TextView(context).apply { id = View.generateViewId() }
             var opened = ""
-            val hub = WatchHub(context, rows, "", { _, _ -> }, { selected = it }) { series, resume ->
-                opened = "${series.id}:$resume"
-            }
-            val nav = TextView(context).apply { id = View.generateViewId() }
-            context.setContentView(hub)
+            var menu = ""
+            val browser = ContinuousCatalogView(context, 6, upper, { _, _ -> TextView(context) }, {},
+                { opened = it.id }, { item, _ -> menu = item.id }, {})
+            browser.enableRecentHistory { TextView(context).apply { text = it.title } }
+            context.setContentView(browser)
+            val items = (1..8).map { Series("$it", "剧$it") }
+            browser.show(items.take(2), true)
+            browser.enter()
             ShadowLooper.idleMainLooper()
-            hub.enter(nav, listOf(nav), nav, false, false)
-            val play = hub.findViewById<View>(nav.nextFocusDownId)
-            assertTrue(hub.findViewById<View>(play.nextFocusDownId).requestFocus())
-            repeat(8) { step ->
-                hub.findFocus()!!.dispatchKeyEvent(android.view.KeyEvent(0, android.view.KeyEvent.KEYCODE_DPAD_RIGHT))
-                assertEquals((step + 2).toString(), selected)
-            }
-            assertEquals("9", selected)
-            hub.findFocus()!!.performClick()
-            assertEquals("9:true", opened)
-            repeat(2) {
-                hub.findFocus()!!.dispatchKeyEvent(android.view.KeyEvent(0, android.view.KeyEvent.KEYCODE_DPAD_LEFT))
-            }
-            assertEquals("7", selected)
-            texts(hub).first { it.text == "剧集详情" }.performClick()
-            assertEquals("7:false", opened)
+            assertEquals(0, browser.grid.count)
+            browser.append(items.drop(1), false)
+            ShadowLooper.idleMainLooper()
+            assertEquals(5, browser.grid.count)
+            fun press(key: Int) = browser.findFocus()!!.dispatchKeyEvent(android.view.KeyEvent(0, key))
+            repeat(2) { press(android.view.KeyEvent.KEYCODE_DPAD_RIGHT) }
+            assertEquals("3", browser.capture()?.id)
+            browser.findFocus()!!.performClick()
+            browser.findFocus()!!.performLongClick()
+            assertEquals("3", opened)
+            assertEquals("3", menu)
+            press(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
+            ShadowLooper.idleMainLooper()
+            assertTrue(browser.grid.hasFocus())
+            assertEquals("4", (browser.grid.getItemAtPosition(0) as Series).id)
+            press(android.view.KeyEvent.KEYCODE_DPAD_UP)
+            assertEquals("3", browser.findFocus()?.tag)
+            val position = ContinuousCatalogView.Position("5", 0)
+            browser.show(listOf(items[4]) + items, false, position)
+            browser.enter("5")
+            assertEquals("5", browser.findFocus()?.tag)
         } finally {
             controller.pause().stop().destroy()
         }
