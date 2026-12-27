@@ -805,19 +805,26 @@ constructor(
         }.copy(castRecord = record)
     }
 
+    private val castCache = CastCache<List<CastMember>>(20, clock)
+    private val profileCache = CastCache<ActorProfile>(5, clock)
+
     fun cast(detail: Detail): List<CastMember> {
         val roles = CastParser.roles(detail.castRecord)
         if (roles.isNotEmpty()) return roles
         val id = detail.series.id
         require(VidFormat.isValid(id))
+        castCache.get(id)?.let { return it }
         val page = router("$site/detail?series_id=$id").getJSONObject("detail_page").getJSONObject("seriesDetail")
-        return CastParser.actors(page)
+        return CastParser.actors(page).also { if (it.isNotEmpty()) castCache.put(id, it) }
     }
+
+    fun cachedActorProfile(id: String) = profileCache.get(id)
 
     fun actorProfile(id: String): ActorProfile {
         require(CastParser.actorId.matches(id))
+        profileCache.get(id)?.let { return it }
         val page = router("$site/character/$id").getJSONObject("character_(id)/page")
-        return CastParser.profile(page, id, ::card)
+        return CastParser.profile(page, id, ::card).also { if (it.works.isNotEmpty()) profileCache.put(id, it) }
     }
 
     internal fun resolveDetail(series: Series, directory: List<String>, web: () -> JSONObject): Detail {

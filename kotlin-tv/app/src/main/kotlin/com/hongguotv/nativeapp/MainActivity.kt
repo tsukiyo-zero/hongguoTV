@@ -236,11 +236,12 @@ class MainActivity : Activity() {
 
     private val castWork by lazy { PageWork(io, main, { foreground }, { isDestroyed }, { generation }) }
     private class ActorVisit(val members: List<CastMember>, val index: Int) {
-        var profile: ActorProfile? = null
+        var tabFocused = false
         var hot = false
         var position = 0
     }
     private var actorVisit: ActorVisit? = null
+    private var captureCast: (() -> ActorVisit?)? = null
     private var collapseRole: (() -> Boolean)? = null
 
     private data class DetailVisit(
@@ -709,6 +710,7 @@ class MainActivity : Activity() {
         homeFeed?.close()
         homeFeed = null
         actorVisit = null
+        captureCast = null
         collapseRole = null
         collapseSynopsis = null
         relatedSection = null
@@ -2688,6 +2690,7 @@ class MainActivity : Activity() {
     ): CastStrip {
         val comic = members.first().actorId.isEmpty()
         val description = text("", 15f).apply { setPadding(dp(12), dp(8), dp(12), dp(8)) }
+        val instructions = text("↑↓ 滚动　·　返回收起", 13f, muted).apply { visibility = View.GONE }
         val reader = ScrollView(this).apply {
             addView(description)
             focusStyle(this)
@@ -2701,6 +2704,7 @@ class MainActivity : Activity() {
         fun close(): Boolean {
             if (reader.visibility != View.VISIBLE) return false
             strip.focusCurrent()
+            instructions.visibility = View.GONE
             reader.visibility = View.GONE
             description.text = ""
             return true
@@ -2722,25 +2726,29 @@ class MainActivity : Activity() {
             val subtitle = when {
                 !comic -> it.subtitle
                 it.introduction.isEmpty() -> "暂无简介"
-                else -> "确认查看 · 含剧透"
+                else -> "确认查看·有剧透"
             }
             CastTile(it.name, it.photo, subtitle)
         }
         strip = CastStrip(this, tiles, listOf(tab), false, ::loadCover, initial, {}) { index ->
             val person = members[index]
             if (!comic) showActor(ActorVisit(members, index))
-            else if (person.introduction.isNotBlank()) {
+            else if (person.introduction.isBlank()) {
+                Toast.makeText(this, "该角色暂无简介", Toast.LENGTH_SHORT).show()
+            } else {
                 description.text = getString(R.string.cast_intro, person.name, person.introduction)
+                instructions.visibility = View.VISIBLE
                 reader.visibility = View.VISIBLE
                 reader.scrollTo(0, 0)
                 reader.requestFocus()
                 reader.post {
                     if (reader.hasFocus()) reader.requestRectangleOnScreen(
-                        android.graphics.Rect(0, 0, reader.width, reader.height), true)
+                        android.graphics.Rect(0, -instructions.height, reader.width, reader.height), true)
                 }
             }
         }
         box.addView(strip)
+        box.addView(instructions)
         box.addView(reader, lp(-1, dp(106)))
         return strip
     }
@@ -2761,6 +2769,7 @@ class MainActivity : Activity() {
         panel.addView(header)
         val image = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         header.addView(image, lp(dp(78), dp(78)).apply { rightMargin = dp(16) })
+        image.setBackgroundResource(R.drawable.cast_avatar)
         if (actor.photo.isNotEmpty()) loadCover(image, actor.photo)
         val bio = text(actor.subtitle, 15f).apply {
             maxLines = 3
@@ -2770,7 +2779,6 @@ class MainActivity : Activity() {
         val results = column()
         panel.addView(results)
         fun display(profile: ActorProfile) {
-            visit.profile = profile
             results.removeAllViews()
             bio.text = profile.description.ifBlank { actor.subtitle }
             if (profile.works.isEmpty()) {
@@ -2787,11 +2795,14 @@ class MainActivity : Activity() {
                 }
                 if (results.childCount > 1) results.removeViewAt(1)
                 val works = profile.ordered(visit.hot)
-                val tiles = works.map { CastTile(it.series.title, it.series.cover, it.series.badge) }
+                val tiles = works.map {
+                    val current = it.series.id == source.series.id
+                    CastTile(it.series.title, it.series.cover, if (current) "当前剧集" else it.series.badge, current)
+                }
                 val strip = CastStrip(this, tiles, controls, true, ::loadCover, visit.position,
                     { visit.position = it }) { index ->
                     val target = works[index].series
-                    if (target.id == source.series.id) showDetail(false, visit)
+                    if (target.id == source.series.id) showDetail(true)
                     else {
                         if (detailTrail.size >= 10) detailTrail.removeFirst()
                         detailTrail.addLast(DetailVisit(source, episodeIndex, group,
@@ -2811,16 +2822,16 @@ class MainActivity : Activity() {
             }
             render()
         }
-        val profile = visit.profile
-        if (profile != null) display(profile)
-        else {
-            message(results, "正在加载参演作品…")
-            castWork.start({ repository.actorProfile(actor.actorId) }, ::display, {
-                results.removeAllViews()
-                message(results, "参演作品暂时无法加载")
-                addButton(results, "重试") { showActor(visit) }.requestFocus()
-            })
+        repository.cachedActorProfile(actor.actorId)?.let {
+            display(it)
+            return
         }
+        message(results, "正在加载参演作品…")
+        castWork.start({ repository.actorProfile(actor.actorId) }, ::display, {
+            results.removeAllViews()
+            message(results, "参演作品暂时无法加载")
+            addButton(results, "重试") { showActor(visit) }.requestFocus()
+        })
     }
 
     private fun showDetail(focusEpisode: Boolean) = showDetail(focusEpisode, null)
@@ -3158,6 +3169,12 @@ class MainActivity : Activity() {
             )
         relatedSection = section
         content.addView(section)
+        captureCast = {
+            val currentStrip = strip
+            if (currentStrip != null && (castTab.hasFocus() || castBox.hasFocus()))
+                ActorVisit(members, currentStrip.position).apply { tabFocused = castTab.hasFocus() }
+            else null
+        }
         showSection(episodeTab)
         fun offerCast(rows: List<CastMember>) {
             if (rows.isEmpty()) return
@@ -3185,7 +3202,8 @@ class MainActivity : Activity() {
                 !cloudAccount.favoriteState().loading
         )
             cloudAccount.refreshFavorites()
-        if (restore != null) strip?.focusCurrent()
+        if (restore?.tabFocused == true) castTab.requestFocus()
+        else if (restore != null) strip?.focusCurrent()
         else if (focusEpisode)
             episodes
                 .getOrNull((episodeIndex - group * 20).coerceIn(0, episodes.lastIndex))
@@ -3209,6 +3227,7 @@ class MainActivity : Activity() {
         social.reset()
         val data = detail ?: return
         actorVisit = null
+        captureCast = null
         collapseRole = null
         collapseSynopsis = null
         main.removeCallbacks(showAutoNextHint)
@@ -6484,7 +6503,7 @@ class MainActivity : Activity() {
                 playEpisode(episodeIndex, position, autoplay)
             }
             "actor" -> actorVisit?.let(::showActor)
-            "detail" -> if (detail != null) showDetail(false)
+            "detail" -> if (detail != null) showDetail(false, captureCast?.invoke())
             else -> showCatalog()
         }
     }
@@ -6504,7 +6523,7 @@ class MainActivity : Activity() {
                     "player" -> playEpisode(episodeIndex, startPosition, autoplay = false)
                     "actor" -> actorVisit?.let(::showActor)
                     "detail" ->
-                        if (detail != null) showDetail(false)
+                        if (detail != null) showDetail(false, captureCast?.invoke())
                         else
                             pendingDetail?.let {
                                 // 后台期间详情请求可能被取消；重试时保留显式云端续播来源。
@@ -6522,6 +6541,7 @@ class MainActivity : Activity() {
                                         directPlayback,
                                         autoplay = false,
                                         cloudProgress = cloud.takeIf { directPlayback && !detailResume.latest },
+                                        fromRelated = detailTrail.isNotEmpty(),
                                         resumeLatest = detailResume.latest,
                                     )
                                 }

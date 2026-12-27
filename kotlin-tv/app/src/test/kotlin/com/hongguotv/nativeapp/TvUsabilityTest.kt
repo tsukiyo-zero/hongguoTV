@@ -69,7 +69,7 @@ class TvUsabilityTest {
             set(activity, "repository", ContentRepository(OkHttpClient.Builder().addInterceptor { chain ->
                 val data = when (chain.request().url.encodedPath) {
                     "/detail" -> """{"detail_page":{"seriesDetail":{"celebrities":[{"nickname":"演员甲","celebrity_id":"123"}]}}}"""
-                    "/character/123" -> """{"character_(id)/page":{"person_id":"123","videoList":[{"series_id":"222","series_title":"作品甲"}]}}"""
+                    "/character/123" -> """{"character_(id)/page":{"person_id":"123","videoList":[{"series_id":"222","series_title":"作品甲"},{"series_id":"111","series_title":"测试"}]}}"""
                     else -> "{}"
                 }
                 Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
@@ -92,18 +92,50 @@ class TvUsabilityTest {
                 tab.performClick()
                 return root.findViewById<View>(tab.nextFocusDownId).apply { requestFocus() }
             }
-            val role = show("""{"actor_info":[{"role":"小雨","role_intro":"秘密结局"}]}""", "角色图鉴")
+            fun resumePage() {
+                set(activity, "initialCatalogPending", false)
+                for (name in listOf("onStop", "onResume")) {
+                    activity.javaClass.getDeclaredMethod(name).apply { isAccessible = true }.invoke(activity)
+                }
+            }
+            val intro = "秘密结局\\n".repeat(40)
+            val role = show("""{"actor_info":[{"role":"小雨","role_intro":"$intro"}]}""", "角色图鉴")
             assertFalse(texts(root).any { it.text.contains("秘密结局") })
             role.performClick()
-            assertTrue(texts(root).any { it.text.contains("秘密结局") })
+            val reader = texts(root).single { it.text.contains("秘密结局") }.parent as android.widget.ScrollView
+            reader.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(106, View.MeasureSpec.EXACTLY))
+            reader.layout(0, 0, 320, 106)
+            assertTrue("阅读区应获得焦点", reader.hasFocus())
+            assertTrue("长简介应超出阅读区", reader.getChildAt(0).height > reader.height)
+            repeat(100) {
+                reader.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN))
+            }
+            assertTrue(reader.scrollY > 0)
+            assertFalse(reader.canScrollVertically(1))
             activity.onBackPressed()
             assertFalse(texts(root).any { it.text.contains("秘密结局") })
             assertTrue(role.hasFocus())
+            role.performClick()
+            resumePage()
+            assertFalse(texts(root).any { it.text.contains("秘密结局") })
+            assertTrue((texts(root).single { it.text == "小雨" }.parent as View).hasFocus())
             show("", "演员阵容").performClick()
             awaitCast()
             assertTrue(texts(root).any { it.text == "作品甲" })
+            texts(root).single { it.text == "最热作品" }.performClick()
+            (texts(root).single { it.text == "作品甲" }.parent as View).performClick()
+            resumePage()
             activity.onBackPressed()
-            assertTrue((texts(root).single { it.text == "演员甲" }.parent as View).hasFocus())
+            assertTrue(texts(root).single { it.text == "最热作品" }.isSelected)
+            assertTrue((texts(root).single { it.text == "作品甲" }.parent as View).hasFocus())
+            activity.onBackPressed()
+            val actor = texts(root).single { it.text == "演员甲" }.parent as View
+            assertTrue(actor.hasFocus())
+            actor.performClick()
+            (texts(root).single { it.text == "当前剧集" }.parent as View).performClick()
+            assertTrue(texts(root).single { it.text == "选集" }.isSelected)
+            assertTrue(texts(root).any { it.hasFocus() && it.text.startsWith("1") })
         } finally {
             controller.destroy()
         }

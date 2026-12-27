@@ -8,7 +8,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.widget.*
 
-internal data class CastTile(val title: String, val image: String, val subtitle: String)
+internal data class CastTile(val title: String, val image: String, val subtitle: String, val current: Boolean = false)
 
 /** 只创建当前屏的卡片。左右跨屏时先建立新焦点，再移除旧行。 */
 @android.annotation.SuppressLint("ViewConstructor") // 仅由详情页动态创建，不从布局文件加载。
@@ -25,6 +25,8 @@ internal class CastStrip(
     private val columns = if (resources.configuration.screenWidthDp < 800) 4 else 6
     private val hint = label("", 13f)
     private lateinit var active: View
+    var position = initial.coerceIn(items.indices)
+        private set
     private fun dp(value: Int) = (resources.displayMetrics.density * value).toInt()
 
     private fun label(value: String, size: Float) = TextView(context).apply {
@@ -39,7 +41,7 @@ internal class CastStrip(
     init {
         orientation = VERTICAL
         addView(hint, LayoutParams(-1, dp(26)))
-        render(initial.coerceIn(items.indices), false)
+        render(position, false)
     }
 
     fun focusCurrent() = active.requestFocus()
@@ -69,6 +71,7 @@ internal class CastStrip(
                 setOnFocusChangeListener { view, focused ->
                     view.background = TvStyle.card(context, focused)
                     if (focused) {
+                        position = i
                         active = view
                         upper.forEach { it.nextFocusDownId = view.id }
                         select(i)
@@ -86,10 +89,11 @@ internal class CastStrip(
             }
             line.addView(card, LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
             val image = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+            if (!posters) image.setBackgroundResource(R.drawable.cast_avatar)
             val size = if (columns == 4) 76 else 94
             card.addView(image, LayoutParams(dp(size), dp(if (posters) size * 10 / 7 else size)))
             card.addView(label(item.title, 15f), LayoutParams(-1, dp(25)))
-            card.addView(label(item.subtitle, 12f).apply { setTextColor(TvStyle.muted) }, LayoutParams(-1, dp(21)))
+            card.addView(label(item.subtitle, 12f).apply { setTextColor(if (item.current) TvStyle.accent else TvStyle.muted) }, LayoutParams(-1, dp(21)))
             if (item.image.isNotEmpty()) load(image, item.image)
             card
         }

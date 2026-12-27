@@ -68,3 +68,23 @@ internal object CastParser {
         return ActorProfile(info?.str("description").orEmpty(), works)
     }
 }
+
+/** 按访问顺序淘汰，只保存成功的元数据。网络请求和解析不持有缓存锁。 */
+internal class CastCache<T>(private val limit: Int, private val clock: () -> Long) {
+    private val entries = LinkedHashMap<String, Pair<Long, T>>(limit, 0.75f, true)
+
+    @Synchronized
+    fun get(id: String): T? {
+        val entry = entries[id] ?: return null
+        if (clock() - entry.first in 0L until 15 * 60_000L) return entry.second
+        entries.remove(id)
+        return null
+    }
+
+    @Synchronized
+    fun put(id: String, value: T) {
+        RequestScope.ensureActive()
+        entries[id] = clock() to value
+        if (entries.size > limit) entries.remove(entries.keys.first())
+    }
+}
