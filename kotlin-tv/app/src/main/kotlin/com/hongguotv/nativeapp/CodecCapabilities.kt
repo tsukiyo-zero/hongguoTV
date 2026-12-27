@@ -27,16 +27,26 @@ object CodecCapabilities {
     @Synchronized
     fun init(context: Context) {
         if (prefs != null) return
-        val store = context.getSharedPreferences("native-decoder-lessons-v1", Context.MODE_PRIVATE)
-        prefs = store
+        val v2 = context.getSharedPreferences(LessonStorage.STORE_V2, Context.MODE_PRIVATE)
+        val v1 = context.getSharedPreferences(LessonStorage.STORE_V1, Context.MODE_PRIVATE)
+        prefs = v2
         playbackPrefs = context.getSharedPreferences("native-playback-v1", Context.MODE_PRIVATE)
-        // 旧记录没有模式信息，无法判断应归属哪个解码器选择策略。
+        val now = System.currentTimeMillis()
         lessons.forEach { (mode, records) ->
-            records.restore(store.getStringSet(lessonKey(mode), emptySet()).orEmpty())
+            val stored = LessonStorage.readV2(v2, mode)
+            val legacy = LessonStorage.readV1(v1, mode)
+            if (stored.isEmpty() && legacy.isNotEmpty()) {
+                val migrated = LessonStorage.migrate(legacy, now)
+                LessonStorage.writeV2(v2, mode, migrated)
+                records.restore(migrated, now)
+            } else {
+                records.restore(stored, now)
+            }
+            // v1 无次数/时间戳且可能有无尺寸键，迁移后统一清理。
+            LessonStorage.removeV1(v1, mode)
         }
+        v1.edit().remove("failures").apply()
     }
-
-    private fun lessonKey(mode: DecoderMode) = "failures-${mode.name}"
 
     private fun requestedMode() = playbackPrefs?.let(DecoderMode::read) ?: DecoderMode.AUTO
 
@@ -168,7 +178,7 @@ object CodecCapabilities {
         val overReported = supports(codec, width, height, respectHardwareMode = true, mode = mode)
         val records = lessons.getValue(mode)
         val key = records.remember(codec, width, height) ?: return false
-        prefs?.edit()?.putStringSet(lessonKey(mode), records.keys())?.apply()
+        prefs?.let { LessonStorage.writeV2(it, mode, records.keys()) }
         android.util.Log.w(
             "HongguoTV",
             "Learned decoder failure ${mode.name}/$key (static probe claimed support: $overReported)",
@@ -178,16 +188,20 @@ object CodecCapabilities {
 
     @Synchronized
     fun resetLearned() {
-        val edit = prefs?.edit()?.remove("failures")
+        val edit = prefs?.edit()
         lessons.forEach { (mode, records) ->
             records.reset()
-            edit?.remove(lessonKey(mode))
+            edit?.remove("failures-${mode.name}")
         }
         edit?.apply()
     }
 
     @Synchronized
     fun learnedCount() = lessons.values.sumOf { it.size() }
+
+    /** 当前模式下仍生效的失败经验键，供诊断展示；不含凭据或地址。 */
+    fun activeLessonKeys(mode: DecoderMode): List<String> =
+        prefs?.let { LessonStorage.activeLessonKeys(it, mode, System.currentTimeMillis()) }.orEmpty()
 
     fun logDeviceCapabilities() {
         if (!logged.compareAndSet(false, true)) return
