@@ -200,11 +200,140 @@ class TvUsabilityTest {
             assertEquals(1, get(activity, "group"))
             val selected = texts(root).first { it.text == "25\n当前" }
             assertTrue(selected.isSelected)
+            assertTrue(selected.foreground is DetailProgressLine)
             assertTrue(rows.any { it.text == "跳转集数" })
+            val toggle = rows.first { it.text == "完整简介" }
+            val accountButton = rows.first { it.text == "登录后加入账户收藏" }
+            val local = rows.first { it.text == "加入本机收藏" }
+            assertSame(play.parent, toggle.parent)
+            assertSame(accountButton.parent, local.parent)
+            assertEquals(View.VISIBLE, (local.parent as View).visibility)
+            assertEquals(accountButton.id, play.nextFocusDownId)
+            assertEquals(local.id, toggle.nextFocusDownId)
+            assertEquals(toggle.id, comments.nextFocusRightId)
+            toggle.performClick()
+            assertEquals("收起简介", toggle.text)
+            activity.onBackPressed()
+            assertEquals("完整简介", toggle.text)
+            val episodes = rows.first { it.text == "选集" }
+            val related = rows.first { it.text == "其他季与相关作品" }
+            assertEquals(episodes.id, local.nextFocusDownId)
+            assertEquals(selected.id, episodes.nextFocusDownId)
+            val grid = (selected.parent as View).parent as View
+            related.performClick()
+            assertEquals(View.GONE, grid.visibility)
+            assertTrue(related.isSelected)
+            episodes.performClick()
+            assertEquals(View.VISIBLE, grid.visibility)
+            assertTrue(episodes.isSelected)
             assertEquals("detail", get(activity, "screen"))
         } finally {
             controller.destroy()
         }
+    }
+
+    @Test
+    fun collapseRestoresSynopsisFocusAfterLayoutForClickAndBack() {
+        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val column = android.widget.LinearLayout(activity).apply { orientation = android.widget.LinearLayout.VERTICAL }
+            val back = TextView(activity).apply { isFocusableInTouchMode = true }
+            val toggle = TextView(activity).apply { isFocusableInTouchMode = true }
+            val synopsis = DetailSynopsis(activity, "长简介\n".repeat(60))
+            synopsis.bind(toggle)
+            column.addView(back)
+            column.addView(synopsis)
+            column.addView(toggle)
+            activity.setContentView(android.widget.ScrollView(activity).apply { addView(column) })
+            fun layout() {
+                column.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY), 0)
+                column.layout(0, 0, 480, column.measuredHeight)
+            }
+            layout()
+            repeat(2) {
+                toggle.performClick()
+                layout()
+                if (it == 0) toggle.performClick() else assertTrue(synopsis.collapse())
+                layout()
+                assertTrue(back.requestFocus())
+                column.viewTreeObserver.dispatchOnPreDraw()
+                assertTrue(toggle.hasFocus())
+                assertTrue(back.requestFocus())
+                column.viewTreeObserver.dispatchOnPreDraw()
+                assertTrue(back.hasFocus())
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun synopsisPagesFromSeparateButtonWithoutTakingFocus() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        fun layout(view: View) {
+            view.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            view.layout(0, 0, 480, view.measuredHeight)
+        }
+        val short = DetailSynopsis(context, "一句话简介")
+        val hidden = TextView(context)
+        short.bind(hidden)
+        layout(short)
+        assertFalse(short.isFocusable)
+        assertEquals(View.GONE, hidden.visibility)
+        val long = DetailSynopsis(context, (1..80).joinToString("\n") { "第 $it 行简介" })
+        val toggle = TextView(context).apply { isFocusableInTouchMode = true }
+        long.bind(toggle)
+        layout(long)
+        assertFalse(long.isFocusable)
+        assertEquals(View.VISIBLE, toggle.visibility)
+        val initial = long.height
+        toggle.performClick()
+        assertTrue(toggle.hasFocus())
+        layout(long)
+        assertTrue(long.height > initial)
+        val reader = long
+        fun press(key: Int) = toggle.dispatchKeyEvent(android.view.KeyEvent(0, key))
+        assertTrue(press(android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+        assertTrue(reader.scrollY > 0)
+        assertTrue(press(android.view.KeyEvent.KEYCODE_DPAD_UP))
+        assertEquals(0, reader.scrollY)
+        repeat(40) { press(android.view.KeyEvent.KEYCODE_DPAD_DOWN) }
+        assertFalse(reader.canScrollVertically(1))
+        assertFalse(press(android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+        assertTrue(long.collapse())
+        assertTrue(toggle.hasFocus())
+        layout(long)
+        assertEquals(initial, long.height)
+        assertEquals(0, reader.scrollY)
+        assertFalse(long.collapse())
+    }
+
+    @Test
+    fun detailThemePrefersColoredEdgesAndFallsBackToCenter() {
+        val red = android.graphics.Color.RED
+        val blue = android.graphics.Color.BLUE
+        fun poster(border: Int) = IntArray(256) {
+            if (it % 16 in 2..13 && it / 16 in 2..13) red else border
+        }
+        val warm = DetailVisual.dominant(IntArray(256) { red })
+        val cool = DetailVisual.dominant(IntArray(256) { blue })
+        assertNotEquals(warm, cool)
+        assertEquals(cool, DetailVisual.dominant(poster(blue)))
+        assertEquals(warm, DetailVisual.dominant(poster(android.graphics.Color.WHITE)))
+        assertEquals(warm, DetailVisual.dominant(poster(android.graphics.Color.TRANSPARENT)))
+    }
+
+    @Test
+    fun detailThemeIgnoresNeutralPixelsAndKeepsDarkTones() {
+        val neutral = intArrayOf(0, -1, android.graphics.Color.BLACK)
+        val warm = DetailVisual.dominant(neutral + android.graphics.Color.RED)
+        val cool = DetailVisual.dominant(neutral + android.graphics.Color.BLUE)
+        assertEquals(DetailVisual.dominant(intArrayOf()), DetailVisual.dominant(neutral))
+        assertTrue(android.graphics.Color.red(warm) > android.graphics.Color.blue(warm))
+        assertTrue(android.graphics.Color.blue(cool) > android.graphics.Color.red(cool))
+        assertTrue(android.graphics.Color.red(warm) <= 100)
     }
 
     @Test

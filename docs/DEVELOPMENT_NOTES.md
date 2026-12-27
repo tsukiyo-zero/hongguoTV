@@ -55,7 +55,7 @@
 
 ## 收藏与历史来源
 
-收藏/观看历史各有本机、账户子页签；LibrarySources 仅保存界面偏好，不迁移记录。账户收藏读取 video_shelf_info，由 AccountController 的会话代次隔离，失败保留同账号旧数据，退出和切换立即清空。顶部删除了独立账户历史入口，预约/设置内部索引变为 5/6。详情及快捷操作中分开提供本机/账户收藏；账户写入使用 video/update，确认账号、先读后写再回读，未确认时不自动重试。协议及尚未验证的边界见 [ACCOUNT_SYNC.md](ACCOUNT_SYNC.md)。
+收藏/观看历史各有本机、账户子页签；LibrarySources 仅保存界面偏好，不迁移记录。账户收藏读取 video_shelf_info，由 AccountController 的会话代次隔离，失败保留同账号旧数据，退出和切换立即清空。顶部删除了独立账户历史入口，预约/设置内部索引变为 5/6。详情及快捷操作中分开提供本机/账户收藏；账户写入使用 video/update，加入和取消均免确认，先读后写再回读，未确认时不自动重试。协议及尚未验证的边界见 [ACCOUNT_SYNC.md](ACCOUNT_SYNC.md)。
 
 ## 找剧入口
 
