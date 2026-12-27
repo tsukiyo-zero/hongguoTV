@@ -346,7 +346,7 @@ class MainActivity : Activity() {
     private var detail: Detail? = null
     private var episodeIndex = 0
     private var group = 0
-    private var synopsisExpanded = false
+    private var closeDetailMore: (() -> Boolean)? = null
     private var player: ExoPlayer? = null
     private var playerDecoderMode = DecoderMode.AUTO
     private var video: RemoteVideo? = null
@@ -669,6 +669,7 @@ class MainActivity : Activity() {
         continuousCatalog = null
         homeFeed?.close()
         homeFeed = null
+        closeDetailMore = null
         relatedSection = null
         accountFavoriteButton = null
         homeScreen?.let { homePosition = it.capturePosition() }
@@ -2593,7 +2594,6 @@ class MainActivity : Activity() {
         screen = "detail"
         directPlayback = resume
         detail = null
-        synopsisExpanded = false
         val body = base(series.title)
         message(body, "正在加载剧集…")
         work(
@@ -2644,31 +2644,44 @@ class MainActivity : Activity() {
         scroll.addView(content)
         body.addView(scroll, lp(-1, 0).apply { weight = 1f })
         val hero = row()
-        hero.gravity = Gravity.TOP
-        hero.setPadding(0, dp(12), 0, dp(12))
-        val image = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        hero.addView(image, lp(dp(123), dp(174)).apply { rightMargin = dp(24) })
-        loadCover(image, data.series.cover)
+        val page = generation
+        val compact = widthDp() < 800
+        hero.setPadding(0, dp(8), 0, dp(12))
+        val image = DetailPoster(this, data.series.cover) { tone ->
+            if (generation == page && screen == "detail") root.background = DetailVisual.backdrop(tone)
+        }.apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = rounded(TvStyle.surface)
+            clipToOutline = true
+        }
         val info = column()
         hero.addView(info, lp(0, -2).apply { weight = 1f })
+        val height = if (compact) 150 else 184
+        hero.addView(image, lp(dp(height * .7f), dp(height)).apply { leftMargin = dp(24) })
+        loadCover(image, data.series.cover)
         info.addView(
-            text(data.series.title, 26f).apply {
+            text(data.series.title, if (compact) 23f else 29f).apply {
                 setTypeface(null, Typeface.BOLD)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             }
         )
         info.addView(
-            text("${data.episodes.size} 集  ·  ${data.series.tags}", 13f, muted).apply {
+            text(
+                listOf("共 ${data.episodes.size} 集", data.series.tags)
+                    .filter { it.isNotBlank() }.joinToString("   ·   "),
+                13f, Color.rgb(255, 194, 150),
+            ).apply {
+                ellipsize = TextUtils.TruncateAt.END
                 maxLines = 1
                 setPadding(0, dp(8), 0, dp(8))
             }
         )
         val description = data.series.description.ifBlank { "选择剧集开始观看" }
         val synopsis =
-            text(description, 14f, muted).apply {
+            text(description, 14f, Color.rgb(202, 210, 222)).apply {
                 setLineSpacing(dp(3).toFloat(), 1f)
-                maxLines = if (synopsisExpanded) 20 else 2
+                maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             }
         info.addView(synopsis)
@@ -2693,8 +2706,28 @@ class MainActivity : Activity() {
         lateinit var detailComments: TextView
         detailComments =
             addButton(actions, "评论 · 第 ${episodeIndex+1} 集") { social.showComments(detailComments) }
-        val secondary = row().apply { setPadding(0, dp(8), 0, 0) }
-        info.addView(secondary)
+        val secondary = row().apply {
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(10))
+        }
+        lateinit var more: TextView
+        lateinit var episodeTab: TextView
+        lateinit var relatedTab: TextView
+        fun expand(show: Boolean) {
+            secondary.visibility = if (show) View.VISIBLE else View.GONE
+            more.text = if (show) "收起" else "更多"
+            val target = if (show) accountFavoriteButton?.id ?: episodeTab.id else episodeTab.id
+            listOf(play, detailComments, more).forEach { it.nextFocusDownId = target }
+            episodeTab.nextFocusUpId = if (show) target else play.id
+            relatedTab.nextFocusUpId = episodeTab.nextFocusUpId
+            if (show) accountFavoriteButton?.requestFocus() else more.requestFocus()
+        }
+        more = addButton(actions, "更多") { expand(secondary.visibility != View.VISIBLE) }
+        closeDetailMore = {
+            val expanded = secondary.visibility == View.VISIBLE
+            if (expanded) expand(false)
+            expanded
+        }
         accountFavoriteButton =
             addButton(secondary, cloudAccount.favoriteActionLabel(data.series.id)) {
                 accountFavoriteAction(data.series, accountFavoriteButton)
@@ -2714,15 +2747,36 @@ class MainActivity : Activity() {
                 favorite.text = if (saved) "已在本机收藏" else "加入本机收藏"
             }
         lateinit var synopsisButton: TextView
-        synopsisButton =
-            addButton(secondary, if (synopsisExpanded) "收起简介" else "完整简介") {
-                val previousScroll = scroll.scrollY
-                synopsisExpanded = !synopsisExpanded
-                synopsis.maxLines = if (synopsisExpanded) 20 else 2
-                synopsisButton.text = if (synopsisExpanded) "收起简介" else "完整简介"
-                scroll.post { scroll.scrollTo(0, previousScroll) }
-            }
+        synopsisButton = addButton(secondary, "完整简介") {
+            tvTools.info(data.series.title, description, synopsisButton)
+        }
         content.addView(hero)
+        content.addView(secondary)
+        val tabs = row()
+        content.addView(tabs)
+        val grid = column()
+        content.addView(grid)
+        lateinit var section: RelatedWorksView
+        fun showSection(related: Boolean) {
+            grid.visibility = if (related) View.GONE else View.VISIBLE
+            section.visibility = if (related) View.VISIBLE else View.GONE
+            listOf(episodeTab, relatedTab).forEach { tab ->
+                tab.isSelected = related == (tab === relatedTab)
+                tab.background = TvVisual.tab(this, tab.hasFocus(), tab.isSelected)
+                tab.setTextColor(if (tab.isSelected) accent else white)
+            }
+        }
+        episodeTab = addButton(tabs, "选集") { showSection(false) }
+        relatedTab = addButton(tabs, "其他季与相关作品") { showSection(true) }
+        if (progress != null) {
+            val status = if (progress.completed) "已看完第 ${resumeIndex + 1} 集"
+                else "上次看到第 ${resumeIndex + 1} 集   ${formatTime(progress.position)}"
+            tabs.addView(text(status, 13f, muted).apply {
+                gravity = Gravity.END
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }, lp(0, -2).apply { weight = 1f })
+        }
         val groupRow = row()
         groupRow.setPadding(0, dp(3), 0, dp(5))
         val maxGroup = data.episodes.lastIndex / 20
@@ -2743,9 +2797,9 @@ class MainActivity : Activity() {
             text("第 ${group*20+1}—${minOf((group+1)*20,data.episodes.size)} 集", 16f).apply {
                 gravity = Gravity.CENTER
             },
-            lp(dp(190), dp(42)),
+            lp(0, dp(42)).apply { weight = 1f },
         )
-        addButton(groupRow, "下一组 ›") {
+        val nextGroup = addButton(groupRow, "下一组 ›") {
                 if (group < maxGroup) {
                     group++
                     showDetail(true)
@@ -2765,8 +2819,8 @@ class MainActivity : Activity() {
                     showDetail(true)
                 }
             }
-        content.addView(groupRow)
-        content.addView(
+        grid.addView(groupRow)
+        grid.addView(
             text("橙色为当前集 · 上次为续播位置 · 方向键选择，确定播放", 12f, muted).apply { setPadding(0, 0, 0, dp(6)) }
         )
         val episodes = mutableListOf<View>()
@@ -2790,6 +2844,11 @@ class MainActivity : Activity() {
                     item.textSize = 12f
                     item.setPadding(dp(2), dp(3), dp(2), dp(3))
                     item.contentDescription = "第 ${index+1} 集"
+                    if (index == resumeIndex && progress != null && (progress.completed || progress.duration > 0)) {
+                        val fraction = if (progress.completed) 1f else
+                            (progress.position.toFloat() / progress.duration).coerceIn(0f, 1f)
+                        item.foreground = DetailProgressLine(fraction, dp(3).coerceAtLeast(1))
+                    }
                     line.addView(
                         item,
                         lp(0, dp(42)).apply {
@@ -2808,7 +2867,7 @@ class MainActivity : Activity() {
                         },
                     )
                 }
-                content.addView(line, lp(-1, dp(49)))
+                grid.addView(line, lp(-1, dp(49)))
             }
         episodes.forEachIndexed { i, v ->
             v.nextFocusLeftId = if (i % 10 == 0) v.id else episodes[i - 1].id
@@ -2817,26 +2876,50 @@ class MainActivity : Activity() {
             if (i >= 10) v.nextFocusUpId = episodes[i - 10].id
             v.nextFocusDownId = if (i + 10 < episodes.size) episodes[i + 10].id else v.id
         }
-        val primary = listOf(play, detailComments)
-        play.setTextColor(accent)
+        fun paintPlay(focused: Boolean) {
+            play.background = DetailVisual.play(this, focused)
+            play.setTextColor(if (focused) TvStyle.background else accent)
+        }
+        play.setTypeface(null, Typeface.BOLD)
+        play.setOnFocusChangeListener { _, focused -> paintPlay(focused) }
+        paintPlay(false)
+        val primary = listOf(play, detailComments, more)
         val secondaryActions = listOf(accountFavoriteButton!!, favorite, synopsisButton)
-        secondaryActions.forEach {
+        secondaryActions.forEach { it.textSize = 13f }
+        if (compact) (primary + secondaryActions).forEach {
+            it.setPadding(dp(8), dp(6), dp(8), dp(6))
             it.textSize = 13f
-            it.setTextColor(muted)
         }
-        primary.forEachIndexed { i, v ->
-            v.nextFocusLeftId = primary.getOrNull(i - 1)?.id ?: v.id
-            v.nextFocusRightId = primary.getOrNull(i + 1)?.id ?: v.id
-            v.nextFocusDownId = secondaryActions[minOf(i, secondaryActions.lastIndex)].id
+        fun linkRow(views: List<View>) {
+            views.forEachIndexed { i, v ->
+                v.nextFocusLeftId = views.getOrNull(i - 1)?.id ?: v.id
+                v.nextFocusRightId = views.getOrNull(i + 1)?.id ?: v.id
+            }
         }
-        secondaryActions.forEachIndexed { i, v ->
-            v.nextFocusUpId = primary[minOf(i, primary.lastIndex)].id
-            v.nextFocusLeftId = secondaryActions.getOrNull(i - 1)?.id ?: v.id
-            v.nextFocusRightId = secondaryActions.getOrNull(i + 1)?.id ?: v.id
-            v.nextFocusDownId = jump.id
+        linkRow(primary)
+        linkRow(secondaryActions)
+        linkRow(listOf(episodeTab, relatedTab))
+        primary.forEach { it.nextFocusDownId = episodeTab.id }
+        secondaryActions.forEach {
+            it.nextFocusUpId = more.id
+            it.nextFocusDownId = episodeTab.id
+        }
+        listOf(episodeTab, relatedTab).forEach { tab ->
+            tab.nextFocusUpId = play.id
+            tab.setOnFocusChangeListener { _, focused ->
+                if (focused) showSection(tab === relatedTab)
+                else tab.background = TvVisual.tab(this, false, tab.isSelected)
+            }
+        }
+        val current = episodes.getOrNull((episodeIndex - group * 20).coerceIn(0, episodes.lastIndex.coerceAtLeast(0)))
+        episodeTab.nextFocusDownId = current?.id ?: jump.id
+        val paging = listOf(previous, nextGroup, jump).filter { it.isEnabled }
+        linkRow(paging)
+        paging.forEach {
+            it.nextFocusUpId = episodeTab.id
+            it.nextFocusDownId = current?.id ?: it.id
         }
         episodes.take(10).forEach { it.nextFocusUpId = jump.id }
-        lateinit var section: RelatedWorksView
         fun loadRelated(force: Boolean = false) {
             section.loading()
             work(
@@ -2848,7 +2931,7 @@ class MainActivity : Activity() {
         section =
             RelatedWorksView(
                 this,
-                episodes,
+                listOf(relatedTab),
                 ::loadCover,
                 cloudAccount::reservationLabel,
                 { related, anchor ->
@@ -2889,6 +2972,7 @@ class MainActivity : Activity() {
             )
         relatedSection = section
         content.addView(section)
+        showSection(false)
         if (cloudAccount.signedIn && cloudAccount.reservationState(false).message == "尚未读取预约记录")
             cloudAccount.refreshReservations()
         loadRelated()
@@ -2920,6 +3004,7 @@ class MainActivity : Activity() {
         updater.interrupt()
         social.reset()
         val data = detail ?: return
+        closeDetailMore = null
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
         // 新的切集开始前先结束上一次接管遗留的旧会话，避免延迟停止项残留。
@@ -6124,6 +6209,7 @@ class MainActivity : Activity() {
                 else if (hud.visibility == View.VISIBLE && !playError) hidePlaybackOverlay()
                 else returnToDetail()
             "detail" -> {
+                if (closeDetailMore?.invoke() == true) return
                 val previous = detailTrail.pollLast()
                 if (previous == null) showCatalog()
                 else {

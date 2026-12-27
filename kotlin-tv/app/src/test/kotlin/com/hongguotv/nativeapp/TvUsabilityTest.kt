@@ -200,11 +200,41 @@ class TvUsabilityTest {
             assertEquals(1, get(activity, "group"))
             val selected = texts(root).first { it.text == "25\n当前" }
             assertTrue(selected.isSelected)
+            assertTrue(selected.foreground is DetailProgressLine)
             assertTrue(rows.any { it.text == "跳转集数" })
+            val more = rows.first { it.text == "更多" }
+            val secondary = rows.first { it.text == "加入本机收藏" }.parent as View
+            assertEquals(View.GONE, secondary.visibility)
+            more.performClick()
+            assertEquals(View.VISIBLE, secondary.visibility)
+            activity.onBackPressed()
+            assertEquals(View.GONE, secondary.visibility)
+            val episodes = rows.first { it.text == "选集" }
+            val related = rows.first { it.text == "其他季与相关作品" }
+            assertEquals(episodes.id, play.nextFocusDownId)
+            assertEquals(selected.id, episodes.nextFocusDownId)
+            val grid = (selected.parent as View).parent as View
+            related.performClick()
+            assertEquals(View.GONE, grid.visibility)
+            assertTrue(related.isSelected)
+            episodes.performClick()
+            assertEquals(View.VISIBLE, grid.visibility)
+            assertTrue(episodes.isSelected)
             assertEquals("detail", get(activity, "screen"))
         } finally {
             controller.destroy()
         }
+    }
+
+    @Test
+    fun detailThemeIgnoresNeutralPixelsAndKeepsDarkTones() {
+        val neutral = intArrayOf(0, -1, android.graphics.Color.BLACK)
+        val warm = DetailVisual.dominant(neutral + android.graphics.Color.RED)
+        val cool = DetailVisual.dominant(neutral + android.graphics.Color.BLUE)
+        assertEquals(DetailVisual.dominant(intArrayOf()), DetailVisual.dominant(neutral))
+        assertTrue(android.graphics.Color.red(warm) > android.graphics.Color.blue(warm))
+        assertTrue(android.graphics.Color.blue(cool) > android.graphics.Color.red(cool))
+        assertTrue(android.graphics.Color.red(warm) <= 100)
     }
 
     @Test
