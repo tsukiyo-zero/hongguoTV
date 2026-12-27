@@ -44,9 +44,18 @@ internal class HoldSpeed(
     private var released = false
     private var firstDownAt = 0L
     private var repeatedClicks = false
+    private var instantClick = false
+    private var firstRepeatMs = 0L
+    private var repeatCount = 0
+    private var observedDelayMs = 0L
+    private var observedDevice: Int? = null
     private var thresholdReached = false
     private val finish = Runnable {
         val shortPress = !active
+        // 仅从真正进入快放的密集连发学习，避免双击或取消操作影响后续长按。
+        if (active && instantClick && repeatCount >= 3) {
+            observedDelayMs = maxOf(observedDelayMs, firstRepeatMs)
+        }
         cancel()
         if (shortPress) tap()
     }
@@ -70,8 +79,18 @@ internal class HoldSpeed(
                     val elapsed = SystemClock.uptimeMillis() - firstDownAt
                     val delay = when {
                         repeatedClicks -> 65L
-                        elapsed <= 35L -> 600L - elapsed
-                        else -> 120L
+                        elapsed <= 35L -> {
+                            instantClick = true
+                            val window = if (observedDelayMs == 0L) 600L
+                                else (observedDelayMs + 80L).coerceIn(180L, 600L)
+                            window - elapsed
+                        }
+                        // 临近长按阈值时可能是模拟器开始连发前的抬起。
+                        elapsed >= ViewConfiguration.getLongPressTimeout() - 120L -> 120L
+                        else -> {
+                            finish.run()
+                            return true
+                        }
                     }
                     released = true
                     handler.removeCallbacks(finish)
@@ -85,6 +104,8 @@ internal class HoldSpeed(
         if (pendingKey == key) {
             if (released) {
                 handler.removeCallbacks(finish)
+                if (!repeatedClicks) firstRepeatMs = SystemClock.uptimeMillis() - firstDownAt
+                repeatCount++
                 repeatedClicks = true
                 released = false
                 if (thresholdReached && !active) active = begin()
@@ -94,6 +115,10 @@ internal class HoldSpeed(
         if (event.repeatCount != 0) return false
         cancel()
         if (!enabled) return false
+        if (key == KeyEvent.KEYCODE_ENTER && observedDevice != event.deviceId) {
+            observedDevice = event.deviceId
+            observedDelayMs = 0L
+        }
         firstDownAt = SystemClock.uptimeMillis()
         pendingKey = key
         handler.postDelayed(start, ViewConfiguration.getLongPressTimeout().toLong())
@@ -107,6 +132,8 @@ internal class HoldSpeed(
         released = false
         thresholdReached = false
         repeatedClicks = false
+        instantClick = false
+        repeatCount = 0
         pendingKey = null
         if (active) {
             active = false

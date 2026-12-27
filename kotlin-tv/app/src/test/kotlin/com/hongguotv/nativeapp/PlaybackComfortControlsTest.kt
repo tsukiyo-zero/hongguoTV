@@ -79,8 +79,33 @@ class PlaybackComfortControlsTest {
         send(KeyEvent.ACTION_DOWN)
         advance(80)
         send(KeyEvent.ACTION_UP)
-        advance(121)
         assertEquals("tap", actions.last())
+    }
+
+    @Test fun instantClicksLearnOnlyFromSustainedRepeats() {
+        val actions = mutableListOf<String>()
+        val loop = Looper.getMainLooper()
+        val hold = HoldSpeed(Handler(loop), { actions.add("tap") }, { actions.add("boost") }, { actions.add("end") })
+        fun advance(ms: Long) = shadowOf(loop).idleFor(ms, TimeUnit.MILLISECONDS)
+        fun click() {
+            hold.dispatch(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER), true)
+            hold.dispatch(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER), true)
+        }
+        click()
+        advance(250)
+        repeat(20) { click(); advance(40) }
+        advance(80)
+        assertEquals(listOf("boost", "end"), actions)
+        click()
+        advance(329)
+        assertEquals(2, actions.size)
+        advance(1)
+        assertEquals("tap", actions.last())
+        click()
+        advance(300)
+        repeat(20) { click(); advance(40) }
+        advance(80)
+        assertEquals(listOf("boost", "end", "tap", "boost", "end"), actions)
     }
 
     @Test fun repeatedDownWithoutRepeatCountKeepsOriginalTimer() {
