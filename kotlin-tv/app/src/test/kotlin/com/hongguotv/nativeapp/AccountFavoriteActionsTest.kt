@@ -150,7 +150,7 @@ class AccountFavoriteActionsTest {
     }
 
     @Test
-    fun confirmationDoesNotWriteUntilAcceptedAndExpiresOnAccountSwitch() {
+    fun favoriteActionsToggleDirectlyWithoutDialogOrDuplicateWrites() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
         fun field(name: String) =
@@ -162,48 +162,34 @@ class AccountFavoriteActionsTest {
         val account = field("cloudAccount") as AccountController
         try {
             account.onHistoryChanged = null
-            set(account, "credentials", AccountCredentials("test-only"))
-            set(
-                account,
-                "favorites",
-                FavoriteState(listOf(CloudFavorite(Series("123", "测试剧"), 1000)), loaded = true),
-            )
-            var calls = 0
-            set(
-                account,
-                "client",
-                CloudAccountClient(
-                    OkHttpClient.Builder()
-                        .addInterceptor {
-                            calls++
-                            throw java.io.IOException("must not call")
-                        }
-                        .build()
-                ),
-            )
-            val action =
-                MainActivity::class
-                    .java
-                    .getDeclaredMethod(
-                        "accountFavoriteAction",
-                        Series::class.java,
-                        android.view.View::class.java,
-                    )
-                    .apply { isAccessible = true }
-            action.invoke(activity, Series("123", "测试剧"), null)
-            val first = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
-            assertTrue(first.isShowing)
-            assertEquals(0, calls)
-            first.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick()
-            assertEquals(0, calls)
-            action.invoke(activity, Series("123", "测试剧"), null)
-            val second = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
-            set(account, "generation", account.historyScope + 1)
-            second.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
-            ShadowLooper.idleMainLooper()
             flush(account)
             ShadowLooper.idleMainLooper()
-            assertEquals(0, calls)
+            set(account, "credentials", AccountCredentials("test-only"))
+            var writes = 0
+            var present = false
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                val body = if (request.method == "POST") {
+                    writes++
+                    present = !present
+                    """{"code":0}"""
+                } else rows(present)
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK").body(body.toResponseBody()).build()
+            }.build()
+            set(account, "client", CloudAccountClient(http))
+            val action = MainActivity::class.java
+                .getDeclaredMethod("accountFavoriteAction", Series::class.java)
+                .apply { isAccessible = true }
+            val series = Series("123", "测试剧")
+            for (expected in listOf(true, false)) {
+                repeat(2) { action.invoke(activity, series) }
+                assertFalse(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()?.isShowing == true)
+                flush(account)
+                ShadowLooper.idleMainLooper()
+                assertEquals(expected, account.accountFavorite(series.id))
+                assertEquals(if (expected) 1 else 2, writes)
+            }
         } finally {
             controller.destroy()
         }

@@ -953,7 +953,7 @@ class MainActivity : Activity() {
                     homeFeedState,
                     nav.toList(),
                     { openDetail(it, resume = true, resumeLatest = true) },
-                    ::accountFavoriteAction,
+                    { series, _ -> accountFavoriteAction(series) },
                     cloudAccount::favoriteActionLabel,
                     PublicFeedBackend(
                         library.maxQuality,
@@ -2223,7 +2223,7 @@ class MainActivity : Activity() {
                 }
         actions += "查看剧集详情" to { openDetail(series) }
         actions +=
-            cloudAccount.favoriteActionLabel(series.id) to { accountFavoriteAction(series, anchor) }
+            cloudAccount.favoriteActionLabel(series.id) to { accountFavoriteAction(series) }
         actions +=
             (if (library.favorite(series.id)) "取消本机收藏" else "加入本机收藏") to
                 {
@@ -2254,7 +2254,7 @@ class MainActivity : Activity() {
             else -> cloudAccount.favoriteActionLabel(id)
         }
 
-    private fun accountFavoriteAction(series: Series, anchor: View?) {
+    private fun accountFavoriteAction(series: Series) {
         if (!cloudAccount.signedIn) {
             cloudAccount.show()
             return
@@ -2267,22 +2267,9 @@ class MainActivity : Activity() {
             cloudAccount.refreshFavorites()
             return
         }
-        fun update(add: Boolean) {
-            cloudAccount.changeFavorite(series, add) { message ->
-                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-            }
-        }
-        if (!cloudAccount.accountFavorite(series.id)) {
-            update(true)
-            return
-        }
-        val scope = cloudAccount.historyScope
-        tvTools.confirm(
-            "取消账户收藏",
-            "将《${series.title}》从${cloudAccount.accountLabel}的红果收藏中移除。本机收藏保持独立。",
-            anchor,
-        ) {
-            if (scope == cloudAccount.historyScope && cloudAccount.signedIn) update(false)
+        val add = !cloudAccount.accountFavorite(series.id)
+        cloudAccount.changeFavorite(series, add) { message ->
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -2724,7 +2711,7 @@ class MainActivity : Activity() {
         lateinit var relatedTab: TextView
         accountFavoriteButton =
             addButton(secondary, detailFavoriteLabel(data.series.id)) {
-                accountFavoriteAction(data.series, accountFavoriteButton)
+                accountFavoriteAction(data.series)
             }
         lateinit var favorite: TextView
         favorite =
