@@ -3,6 +3,7 @@ package com.hongguotv.nativeapp
 
 import android.content.SharedPreferences
 import android.os.Handler
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.ViewConfiguration
 import com.hongguotv.core.PlaybackSpeed
@@ -41,6 +42,8 @@ internal class HoldSpeed(
     private var active = false
     // 部分模拟器把回车长按拆成连续的抬起与按下。短暂等待下一次按下，只对键盘生效。
     private var released = false
+    private var firstDownAt = 0L
+    private var repeatedClicks = false
     private var thresholdReached = false
     private val finish = Runnable {
         val shortPress = !active
@@ -61,10 +64,18 @@ internal class HoldSpeed(
         if (event.action == KeyEvent.ACTION_UP && pendingKey == key) {
             when {
                 event.isCanceled -> cancel()
-                key == KeyEvent.KEYCODE_ENTER -> {
+                key == KeyEvent.KEYCODE_ENTER && (repeatedClicks || !active) -> {
+                    // 模拟器可能先发一组瞬时点击，等系统键盘重复延迟结束才开始密集连发。
+                    // 真实长按只有一次抬起，直接恢复。已经连发时只等待一个短间隔。
+                    val elapsed = SystemClock.uptimeMillis() - firstDownAt
+                    val delay = when {
+                        repeatedClicks -> 65L
+                        elapsed <= 35L -> 600L - elapsed
+                        else -> 120L
+                    }
                     released = true
                     handler.removeCallbacks(finish)
-                    handler.postDelayed(finish, 120L)
+                    handler.postDelayed(finish, delay)
                 }
                 else -> finish.run()
             }
@@ -74,6 +85,7 @@ internal class HoldSpeed(
         if (pendingKey == key) {
             if (released) {
                 handler.removeCallbacks(finish)
+                repeatedClicks = true
                 released = false
                 if (thresholdReached && !active) active = begin()
             }
@@ -82,6 +94,7 @@ internal class HoldSpeed(
         if (event.repeatCount != 0) return false
         cancel()
         if (!enabled) return false
+        firstDownAt = SystemClock.uptimeMillis()
         pendingKey = key
         handler.postDelayed(start, ViewConfiguration.getLongPressTimeout().toLong())
         return true
@@ -93,6 +106,7 @@ internal class HoldSpeed(
         handler.removeCallbacks(finish)
         released = false
         thresholdReached = false
+        repeatedClicks = false
         pendingKey = null
         if (active) {
             active = false

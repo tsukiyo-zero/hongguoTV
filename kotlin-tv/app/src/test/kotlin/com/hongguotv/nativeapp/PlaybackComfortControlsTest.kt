@@ -42,13 +42,45 @@ class PlaybackComfortControlsTest {
         assertEquals(listOf("boost", "end"), actions)
         send(KeyEvent.ACTION_DOWN)
         send(KeyEvent.ACTION_UP)
-        advance(121)
+        advance(601)
         assertEquals("tap", actions.last())
         send(KeyEvent.ACTION_DOWN)
         send(KeyEvent.ACTION_UP)
         hold.cancel()
         advance(500)
         assertEquals(3, actions.size)
+    }
+
+    @Test fun syntheticFirstClickWaitsForDelayedRepeatAndReleaseIsQuick() {
+        val actions = mutableListOf<String>()
+        val loop = Looper.getMainLooper()
+        val hold = HoldSpeed(Handler(loop), { actions.add("tap") }, { actions.add("boost") }, { actions.add("end") })
+        fun advance(ms: Long) = shadowOf(loop).idleFor(ms, TimeUnit.MILLISECONDS)
+        fun send(action: Int) = hold.dispatch(KeyEvent(action, KeyEvent.KEYCODE_ENTER), true)
+        fun click() {
+            send(KeyEvent.ACTION_DOWN)
+            advance(5)
+            send(KeyEvent.ACTION_UP)
+        }
+        click()
+        advance(490)
+        assertTrue(actions.isEmpty())
+        repeat(20) {
+            click()
+            advance(35)
+        }
+        assertEquals(listOf("boost"), actions)
+        advance(31)
+        assertEquals(listOf("boost", "end"), actions)
+        send(KeyEvent.ACTION_DOWN)
+        advance(ViewConfiguration.getLongPressTimeout().toLong() + 10)
+        send(KeyEvent.ACTION_UP)
+        assertEquals(listOf("boost", "end", "boost", "end"), actions)
+        send(KeyEvent.ACTION_DOWN)
+        advance(80)
+        send(KeyEvent.ACTION_UP)
+        advance(121)
+        assertEquals("tap", actions.last())
     }
 
     @Test fun repeatedDownWithoutRepeatCountKeepsOriginalTimer() {
