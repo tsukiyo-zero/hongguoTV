@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package com.hongguotv.nativeapp
+
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.ViewConfiguration
+import com.hongguotv.core.Series
+import com.hongguotv.core.VideoFrameMode
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [23, 26])
+@LooperMode(LooperMode.Mode.PAUSED)
+class PlaybackComfortControlsTest {
+    @Test fun tapHoldAndInterrupt() {
+        val actions = mutableListOf<String>()
+        val loop = Looper.getMainLooper()
+        val hold = HoldSpeed(Handler(loop), { actions.add("tap") }, { actions.add("boost") }, { actions.add("end") })
+        val key = KeyEvent.KEYCODE_DPAD_CENTER
+        val down = KeyEvent(KeyEvent.ACTION_DOWN, key)
+        val up = KeyEvent(KeyEvent.ACTION_UP, key)
+        fun waitForHold() = shadowOf(loop).idleFor(ViewConfiguration.getLongPressTimeout().toLong(), TimeUnit.MILLISECONDS)
+        assertFalse(hold.dispatch(down, false))
+        assertTrue(hold.dispatch(down, true))
+        hold.dispatch(up, true)
+        waitForHold()
+        assertEquals(listOf("tap"), actions)
+        hold.dispatch(down, true)
+        waitForHold()
+        hold.dispatch(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, key, 2), true)
+        hold.dispatch(up, false)
+        assertEquals(listOf("tap", "boost", "end"), actions)
+        hold.dispatch(down, true)
+        hold.cancel()
+        waitForHold()
+        hold.dispatch(down, true)
+        waitForHold()
+        hold.cancel()
+        hold.dispatch(up, true)
+        assertEquals(listOf("tap", "boost", "end", "boost", "end"), actions)
+    }
+
+    @Test fun overridesAreIndependentAndCanFollowDefaultsAgain() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("test-series", 0)
+        val settings = SeriesPlaybackSettings(prefs)
+        assertEquals(2f, settings.boost)
+        settings.boost = 2.5f
+        settings.setSpeed("a", 1.25f)
+        settings.setFrame("a", VideoFrameMode.ZOOM)
+        val restored = SeriesPlaybackSettings(prefs)
+        assertEquals(1.25f, restored.speed("a"))
+        assertEquals(2.5f, restored.boost)
+        assertNull(restored.speed("b"))
+        assertNull(restored.frame("b"))
+        restored.setSpeed("a", null)
+        assertNull(restored.speed("a"))
+        assertEquals(VideoFrameMode.ZOOM, restored.frame("a"))
+        restored.setFrame("a", null)
+        assertNull(restored.frame("a"))
+    }
+
+    @Test fun protectBriefReplayButAllowCompletionAndNewEpisodes() {
+        val old = WatchProgress(Series("a", "剧"), "3", 2, 40000, 60000, false, 0)
+        val early = old.copy(episodeId = "1", episodeIndex = 0, position = 14999)
+        assertTrue(keepResume(old, early))
+        assertTrue(keepResume(old, old.copy(position = 0)))
+        assertFalse(keepResume(old, early.copy(position = 15000)))
+        assertFalse(keepResume(old, early.copy(completed = true)))
+        assertFalse(keepResume(old, early.copy(episodeId = "4", episodeIndex = 3)))
+        assertFalse(keepResume(null, early))
+    }
+}
