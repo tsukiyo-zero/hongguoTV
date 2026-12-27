@@ -59,10 +59,21 @@ internal object QualityDiagnostics {
         }
     }
 
+    /** 从持久化记录键中提取可读的 codec|宽|高（去掉次数与时间戳）。 */
+    private fun lessonLabels(lessonKeys: List<String>): List<String> =
+        lessonKeys.map { it.substringBeforeLast("|").substringBeforeLast("|") }.distinct().take(3)
+
+    /** 只读诊断行：解码模式与当前生效的失败经验键，不含地址或凭据。 */
+    fun decoderLine(mode: DecoderMode, lessonKeys: List<String>): String? {
+        val labels = lessonLabels(lessonKeys)
+        return if (labels.isEmpty()) null else "解码 ${mode.label} · 失败经验 ${labels.joinToString(",")}"
+    }
+
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     fun snapshot(
         player: ExoPlayer?, video: RemoteVideo?, track: VideoTracks.Track?, episode: Int,
         limit: Int, label: String, frame: String, decoder: String, display: DisplayMetrics, relay: Boolean,
+        lessonKeys: List<String> = emptyList(),
     ): Report {
         val format = player?.videoFormat
         val actual = player?.videoSize
@@ -91,6 +102,8 @@ internal object QualityDiagnostics {
                 append(selection(tiers, limit))
                 if (tiers != null) append("\n\n" + tiers.rows.joinToString("\n"))
             }
+            val labels = lessonLabels(lessonKeys)
+            if (labels.isNotEmpty()) append("\n失败经验  ${labels.joinToString(", ")}")
         }
         return Report(playback, sources)
     }

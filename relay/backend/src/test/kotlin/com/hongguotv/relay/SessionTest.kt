@@ -32,7 +32,7 @@ class SessionTest {
     }
 
     /** 10 样本 × 28 字节（2 个长度前缀 NALU），dts 5fps 步进 200ms；宽高可注入以覆盖几何矩阵。 */
-    private fun fakeTable(width: Int = 720, height: Int = 1280) =
+    private fun fakeTable(width: Int = 720, height: Int = 1080) =
         Mp4SampleTable.Table(
             "bvc2", width, height, 10_000,
             (0 until 10).map { Mp4SampleTable.Sample(it * 28L, 28, it * 200_000L, it * 200_000L) },
@@ -187,13 +187,13 @@ class SessionTest {
     }
 
     @Test
-    fun `pipe 模式 1080P 源输出钳制 720x1280 且码率归位 5M`() {
+    fun `pipe 模式 1080P 源输出钳制 608x1080 且码率归位 3M`() {
         val dir = temp.newFolder("pipe-1080")
         val target = session(fakeFfmpeg(slow = false), dir, table = fakeTable(1080, 1920))
         eventually { target.state == Session.State.COMPLETED }
         val args = File(temp.root, "args-fast.log").readText()
-        assertTrue(args.contains("-vf scale=720:1280"))
-        assertTrue(args.contains("-b:v 5M"))
+        assertTrue(args.contains("-vf scale=608:1080"))
+        assertTrue(args.contains("-b:v 3M"))
         assertFalse(args.contains("8M"))
     }
 
@@ -204,8 +204,8 @@ class SessionTest {
         // 文件模式不喂 stdin，假 ffmpeg 的 cat 要等 stdin EOF 才退出：等命令日志而非 COMPLETED。
         eventually { File(temp.root, "args-fast.log").readLines().size >= 2 }
         val args = File(temp.root, "args-fast.log").readText()
-        assertTrue(args.contains("-vf scale=720:1280"))
-        assertTrue(args.contains("-b:v 5M"))
+        assertTrue(args.contains("-vf scale=608:1080"))
+        assertTrue(args.contains("-b:v 3M"))
         assertTrue(args.contains("-c:a aac"))
         assertTrue(args.contains("-ac 2"))
         assertTrue(args.contains("-ar 48000"))
@@ -222,7 +222,7 @@ class SessionTest {
         val target = session(fakeFfmpeg(slow = false), dir, table = fakeTable(0, 0))
         eventually { target.state == Session.State.COMPLETED }
         val args = File(temp.root, "args-fast.log").readText()
-        assertTrue(args.contains("-vf scale=-16:min(ih\\,1280)"))
+        assertTrue(args.contains("-vf scale=-16:min(ih\\,1080)"))
     }
 
     @Test
@@ -619,7 +619,7 @@ class SessionTest {
         assertTrue(firstArgs.contains("-ss 0.0"))
         assertFalse(firstArgs.contains("-f vvc"))
         assertFalse(firstArgs.contains("pipe:0"))
-        // 已安全几何（720×1280）不缩放：命令不含 -vf。
+        // 已安全几何（720×1080）不缩放：命令不含 -vf。
         assertFalse(firstArgs.contains("-vf"))
         // seek：缓存文件保留、命令换成吸附后的 -ss（假表 sync=[0,5]、5fps → 1.5s 吸附到 1.0s
         // 关键帧），不重新下载（长度不变即复用）。

@@ -10,15 +10,17 @@ class RelayGeometryTest {
     private fun size(w: Int, h: Int) = RelayGeometry.Size(w, h)
 
     @Test
-    fun `竖屏高超限钳到 720x1280`() {
-        assertEquals(size(720, 1280), RelayGeometry.outputSize(1080, 1920))
-        assertEquals(size(720, 1280), RelayGeometry.outputSize(1080, 1924)) // 分家形态：718.4 就近取 720
-        assertEquals(size(720, 1280), RelayGeometry.outputSize(1088, 1920)) // w_raw=725.3 就近取 720
+    fun `竖屏高超限钳到 608x1080`() {
+        assertEquals(size(608, 1080), RelayGeometry.outputSize(1080, 1920))
+        assertEquals(size(608, 1080), RelayGeometry.outputSize(1080, 1924)) // 分家形态：607.5 就近取 608
+        assertEquals(size(608, 1080), RelayGeometry.outputSize(1088, 1920)) // w_raw=612 就近取 608
+        assertEquals(size(608, 1080), RelayGeometry.outputSize(720, 1280)) // 720*1080/1280=607.5
     }
 
     @Test
     fun `已安全几何透传不缩放`() {
-        assertNull(RelayGeometry.outputSize(720, 1280))
+        assertNull(RelayGeometry.outputSize(608, 1080))
+        assertNull(RelayGeometry.outputSize(720, 1080))
         assertNull(RelayGeometry.outputSize(576, 1024))
     }
 

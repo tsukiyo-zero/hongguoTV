@@ -2458,6 +2458,13 @@ class MainActivity : Activity() {
                                 },
                             )
                         }
+                    lateinit var relayEntry: TextView
+                    relayEntry = setting("伴机代解码  ·  ${if (relayStore.enabled) "开" else "关"}") {
+                        showRelaySettings(relayEntry) {
+                            relayEntry.text = "伴机代解码  ·  ${if (relayStore.enabled) "开" else "关"}"
+                        }
+                    }
+                    setting("重置设备能力记录") { resetDecoderLessons() }
                     lateinit var step: TextView
                     step = setting("快进快退  ·  $seekSeconds 秒") {
                         tvTools.choose("快进快退", SeekSteps.seconds.map { "$it 秒" }, step, {
@@ -4278,7 +4285,7 @@ class MainActivity : Activity() {
      */
     private fun relayTarget(episodeId: String): RelayTarget {
         val host = relayStore.host
-        if (host.isBlank()) throw RelayException("伴机地址未配置，请在播放设置里填写")
+        if (host.isBlank()) throw RelayException("伴机地址未配置，请在设置 → 播放里填写")
         val client = RelayClient(relayHttp, host, relayStore.token)
         val health = client.health() ?: throw RelayException("伴机不可达（$host），请确认其电脑已启动伴机")
         if (!health.optBoolean("ffmpegOk", false))
@@ -4343,7 +4350,7 @@ class MainActivity : Activity() {
             // 创建成功后先登记/停止迟到会话，再处理取消，避免已创建的会话泄漏。
             if (created.code == 401) {
                 throw RelaySessionRejectedException(
-                    created.error ?: "伴机令牌不匹配，请在播放设置核对令牌",
+                    created.error ?: "伴机令牌不匹配，请在设置 → 播放核对令牌",
                 )
             }
             if (created.code == 409) {
@@ -4544,7 +4551,7 @@ class MainActivity : Activity() {
         RequestScope.ensureActive()
         if (created.code == 401) {
             throw RelaySessionRejectedException(
-                created.error ?: "伴机令牌不匹配，请在播放设置核对令牌",
+                created.error ?: "伴机令牌不匹配，请在设置 → 播放核对令牌",
             )
         }
         if (!newProtocol && created.code == 409) {
@@ -4618,7 +4625,7 @@ class MainActivity : Activity() {
             if (status == null) {
                 when (result.code) {
                     401 -> throw RelaySessionRejectedException(
-                        result.error ?: "伴机令牌不匹配，请在播放设置核对令牌",
+                        result.error ?: "伴机令牌不匹配，请在设置 → 播放核对令牌",
                     )
                     404, 410 -> throw RelaySessionInvalidatedException("伴机会话已失效，请重新重试")
                     in 500..599, 0 -> {
@@ -5171,8 +5178,21 @@ class MainActivity : Activity() {
         relaySlowCount = 0
     }
 
+    /** 清除解码失败经验；设置页传入 null 时用 Toast 反馈，播放器内就地更新状态文本。 */
+    private fun resetDecoderLessons(status: TextView? = null): Int {
+        val count = CodecCapabilities.learnedCount()
+        CodecCapabilities.resetLearned()
+        android.util.Log.i("HongguoTV", "Decoder capability lessons reset ($count entries)")
+        val message =
+            if (count > 0) "已清除 $count 条设备能力记录，重新按解码器实际能力选流"
+            else "暂无设备能力记录"
+        if (status != null) status.text = message
+        else Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        return count
+    }
+
     /** 伴机设置：开关 + 局域网地址 + 连接测试。 */
-    private fun showRelaySettings(anchor: TextView) {
+    private fun showRelaySettings(anchor: TextView, onClosed: (() -> Unit)? = null) {
         if (relayDialog != null) return
         val container =
             LinearLayout(this).apply {
@@ -5182,7 +5202,7 @@ class MainActivity : Activity() {
         val toggle =
             Switch(this).apply {
                 isChecked = relayStore.enabled
-                text = "启用伴机代解码（仅 bytevc2 兜底）"
+                text = "启用伴机代解码（本机硬解失败时兜底）"
             }
         val hostInput =
             EditText(this).apply {
@@ -5323,6 +5343,7 @@ class MainActivity : Activity() {
         dialog.setOnDismissListener {
             relayDialog = null
             if (anchor.isAttachedToWindow) anchor.requestFocus()
+            onClosed?.invoke()
         }
         relayDialog = dialog
         dialog.show()
@@ -5338,8 +5359,13 @@ class MainActivity : Activity() {
             allowSlowRecovery = false
             recovery.reset()
         }
-        lastPlaybackFailure = playbackFailureSummary(problem, DecoderMode.read(decoderPrefs))
-        lastPlaybackDetail = diagnosticDetail(problem)
+        val failureDecoderMode = DecoderMode.read(decoderPrefs)
+        lastPlaybackFailure = playbackFailureSummary(problem, failureDecoderMode)
+        val decoderLine = QualityDiagnostics.decoderLine(
+            failureDecoderMode,
+            CodecCapabilities.activeLessonKeys(failureDecoderMode),
+        )
+        lastPlaybackDetail = listOfNotNull(diagnosticDetail(problem), decoderLine).joinToString(" · ").ifEmpty { null }
         retryPosition = currentPosition().coerceAtLeast(0)
         retryAutoplay = requestedAutoplay && !sleepStopped
         saveProgress()
@@ -5857,26 +5883,18 @@ class MainActivity : Activity() {
                                         }
                                         9 -> {
                                             val relay = relayCurrentHlsUrl.isNotBlank() || quality.startsWith("伴机转码")
+                                            val reportMode = DecoderMode.read(decoderPrefs)
                                             tvTools.showQualityReport(
                                                 QualityDiagnostics.snapshot(
                                                     player, if (relay) null else video, if (relay) null else currentTrack,
                                                     episodeIndex + 1, library.maxQuality, quality, showFrame.label,
-                                                    DecoderMode.describe(activeDecoder, DecoderMode.read(decoderPrefs)),
+                                                    DecoderMode.describe(activeDecoder, reportMode),
                                                     resources.displayMetrics, relay,
+                                                    CodecCapabilities.activeLessonKeys(reportMode),
                                                 ), more,
                                             )
                                         }
-                                        8 -> {
-                                            val count = CodecCapabilities.learnedCount()
-                                            CodecCapabilities.resetLearned()
-                                            android.util.Log.i(
-                                                "HongguoTV",
-                                                "Decoder capability lessons reset ($count entries)",
-                                            )
-                                            playbackText.text =
-                                                if (count > 0) "已清除 $count 条设备能力记录，重新按解码器实际能力选流"
-                                                else "暂无设备能力记录"
-                                        }
+                                        8 -> resetDecoderLessons(playbackText)
                                     }
                             }
                         },

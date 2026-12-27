@@ -16,6 +16,12 @@ import org.robolectric.shadows.ShadowAlertDialog
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [23, 26])
 class QualityDiagnosticsTest {
+    @Test fun decoderLineIncludesModeAndLessonKeys() {
+        val line = QualityDiagnostics.decoderLine(DecoderMode.AUTO, listOf("hvc1|1080|1920|2|1000"))
+        assertEquals("解码 自动 · 失败经验 hvc1|1080|1920", line)
+        assertNull(QualityDiagnostics.decoderLine(DecoderMode.AUTO, emptyList()))
+    }
+
     @Test fun bitrateIsExplicitAboutEstimateAndMissingData() {
         assertEquals("视频平均码率  2.50 Mbps", QualityDiagnostics.bitrate(2500000, 1, 1))
         assertEquals("估算总码率  4.00 Mbps（含音频）", QualityDiagnostics.bitrate(-1, 500000, 1000))
