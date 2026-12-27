@@ -208,6 +208,85 @@ class TvUsabilityTest {
     }
 
     @Test
+    fun watchTabBetweenHomeAndSearchShowsLocalResumeWithoutLogin() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        val activity = controller.get()
+        try {
+            val library = get(activity, "library") as Library
+            (get(library, "loader") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
+            ShadowLooper.idleMainLooper()
+            val switch = MainActivity::class.java.getDeclaredMethod("switchTab", Int::class.javaPrimitiveType)
+                .apply { isAccessible = true }
+            switch.invoke(activity, 7)
+            fun tab(index: Int) = (get(activity, "nav") as List<*>)[index] as TextView
+            val root = get(activity, "root") as View
+            assertEquals("追剧", tab(7).text.toString())
+            assertEquals(tab(7).id, tab(0).nextFocusRightId)
+            assertEquals(tab(1).id, tab(7).nextFocusRightId)
+            assertEquals(tab(7).id, tab(1).nextFocusLeftId)
+            assertTrue(texts(root).any { it.text == "去找剧" })
+            library.save(BackupProgress(Series("123", "追剧测试"), "456", 2, 15000, 60000, false, 100000))
+            switch.invoke(activity, 7)
+            assertTrue(texts(root).any { it.text == "追剧测试" })
+            assertEquals("继续观看", root.findViewById<TextView>(tab(7).nextFocusDownId).text.toString())
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun watchHubMergesBeforeFilteringAndPrefersLocalOnTies() {
+        fun local(id: String) = BackupProgress(Series(id, id), "1", 0, 100, 200, false, 10)
+        fun cloud(id: String, time: Long, end: Boolean = false) =
+            CloudProgress(Series(id, id), "2", 1, if (end) 200 else 120, 200, time, 2)
+        val rows = WatchEntry.merge(
+            listOf("a", "b", "c", "d").map(::local),
+            listOf(cloud("a", 10), cloud("b", 11), cloud("c", 12, true), cloud("e", 9)),
+        ) { it == "d" }
+        assertEquals(listOf("b", "a", "e"), rows.map { it.id })
+        assertEquals(1, rows.first().hint.index)
+        assertEquals(0, rows[1].hint.index)
+        assertEquals(0.5f, rows[1].fraction)
+    }
+
+    @Test
+    fun watchHubMovesAcrossPagesAndOpensSelectedSeries() {
+        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        try {
+            val context = controller.get()
+            val rows = WatchEntry.merge((1..9).map {
+                BackupProgress(Series("$it", "测试剧$it"), "1", 0, 10, 100, false, 100L - it)
+            }, emptyList()) { false }
+            var selected = ""
+            var opened = ""
+            val hub = WatchHub(context, rows, "", { _, _ -> }, { selected = it }) { series, resume ->
+                opened = "${series.id}:$resume"
+            }
+            val nav = TextView(context).apply { id = View.generateViewId() }
+            context.setContentView(hub)
+            ShadowLooper.idleMainLooper()
+            hub.enter(listOf(nav), 0, false, false)
+            val play = hub.findViewById<View>(nav.nextFocusDownId)
+            assertTrue(hub.findViewById<View>(play.nextFocusDownId).requestFocus())
+            repeat(8) { step ->
+                hub.findFocus()!!.dispatchKeyEvent(android.view.KeyEvent(0, android.view.KeyEvent.KEYCODE_DPAD_RIGHT))
+                assertEquals((step + 2).toString(), selected)
+            }
+            assertEquals("9", selected)
+            hub.findFocus()!!.performClick()
+            assertEquals("9:true", opened)
+            repeat(2) {
+                hub.findFocus()!!.dispatchKeyEvent(android.view.KeyEvent(0, android.view.KeyEvent.KEYCODE_DPAD_LEFT))
+            }
+            assertEquals("7", selected)
+            texts(hub).first { it.text == "剧集详情" }.performClick()
+            assertEquals("7:false", opened)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun movingTopBarFocusSwitchesTabsWithoutConfirmationAndKeepsFocus() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()

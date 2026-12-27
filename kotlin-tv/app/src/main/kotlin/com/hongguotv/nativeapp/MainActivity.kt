@@ -334,6 +334,9 @@ class MainActivity : Activity() {
     private var rankSubtitle: TextView? = null
     private val tabState = mutableMapOf<Int, CatalogState>()
     private val tabFocus = mutableMapOf<Int, String>()
+    private val watchTab = 7
+    private var watchRows = emptyList<WatchEntry>()
+    private fun trackingRows() = WatchEntry.merge(library.history(), cloudAccount.historyRows(), library::watched)
     private val nav = mutableListOf<View>()
     private val navigation by lazy {
         CatalogNavigation(main, nav, { tab }, { screen == "catalog" }, ::switchTab)
@@ -499,6 +502,11 @@ class MainActivity : Activity() {
                     if (focusedTab >= 0) nav.getOrNull(focusedTab)?.requestFocus()
                 }
             }
+            if (screen == "catalog" && tab == watchTab && library.isLoaded && watchRows != trackingRows()) {
+                val focused = nav.indexOfFirst { it.hasFocus() }
+                showCatalog(focusNav = focused >= 0)
+                if (focused >= 0) nav[focused].requestFocus()
+            }
             homeFeed?.refreshAccountLabel()
             relatedSection?.refreshLabels()
             detail?.series?.let {
@@ -655,6 +663,7 @@ class MainActivity : Activity() {
     }
 
     private fun releaseCatalogViews() {
+        watchRows = emptyList()
         settingsSidebar = emptyList()
         settingsRows = emptyList()
         searchSuggestions?.close()
@@ -842,7 +851,7 @@ class MainActivity : Activity() {
         refreshAccountSection()
     }
 
-    private fun localCatalog() = tab in 3..5 || collection != null
+    private fun localCatalog() = tab == watchTab || tab in 3..5 || collection != null
 
     private fun localItems(): List<Series> =
         when (collection) {
@@ -894,7 +903,7 @@ class MainActivity : Activity() {
         screen = "catalog"
         releaseCatalogViews()
         val container = base()
-        if (tab != 0 && foreground && library.isLoaded && !favoriteMonitor.running)
+        if (tab != 0 && tab != watchTab && foreground && library.isLoaded && !favoriteMonitor.running)
             main.post { if (foreground && screen == "catalog") favoriteMonitor.check() }
         val top = row().apply { setPadding(0, 0, 0, dp(8)) }
         val brand = row()
@@ -908,22 +917,51 @@ class MainActivity : Activity() {
             }
         )
         top.addView(brand, lp(dp(if (widthDp() < 800) 105 else 140), dp(44)))
-        listOf("首页", "找剧", "排行榜", "收藏", "观看历史", "账户预约", "设置").forEachIndexed { index, label ->
+        listOf("首页", "找剧", "排行榜", "收藏", "观看历史", "账户预约", "设置", "追剧").forEachIndexed { index, label ->
             val item = addButton(top, label, index == tab) { switchTab(index) }
-            item.textSize = if (widthDp() < 1000) 13f else 15f
-            item.setPadding(dp(9), dp(10), dp(9), dp(10))
+            item.textSize = if (widthDp() < 720) 11f else if (widthDp() < 1000) 13f else 15f
+            val inset = dp(if (widthDp() < 800) 4 else 9)
+            item.setPadding(inset, dp(10), inset, dp(10))
             navigation.bind(item, index)
             nav += item
         }
-        nav.forEachIndexed { index, item ->
-            item.nextFocusLeftId = nav.getOrNull(index - 1)?.id ?: item.id
-            item.nextFocusRightId = nav.getOrNull(index + 1)?.id ?: item.id
+        // 保留旧页签编号及启动页偏好，仅调整显示顺序和遥控器左右导航。
+        val order = listOf(0, watchTab, 1, 2, 3, 4, 5, 6).map { nav[it] }
+        top.removeView(nav[watchTab])
+        top.addView(nav[watchTab], 2)
+        order.forEachIndexed { index, item ->
+            item.nextFocusLeftId = order.getOrNull(index - 1)?.id ?: item.id
+            item.nextFocusRightId = order.getOrNull(index + 1)?.id ?: item.id
         }
         container.addView(top)
         container.addView(
             View(this).apply { setBackgroundColor(TvStyle.outline) },
             lp(-1, dp(1)).apply { bottomMargin = dp(6) },
         )
+        if (tab == watchTab) {
+            favoriteMonitor.stop()
+            watchRows = trackingRows()
+            if (watchRows.isEmpty()) {
+                val empty = column().apply { gravity = Gravity.CENTER }
+                container.addView(empty, lp(-1, 0).apply { weight = 1f })
+                empty.addView(text("还没有正在追看的剧集", 22f))
+                empty.addView(text("开始观看后，未看完的剧集会出现在这里", 15f, muted).apply {
+                    setPadding(0, dp(10), 0, dp(20))
+                })
+                val find = addButton(empty, "去找剧") { switchTab(1) }
+                nav.forEach { it.nextFocusDownId = find.id }
+                find.nextFocusUpId = nav[tab].id
+                if (focusNav) nav[tab].requestFocus() else find.requestFocus()
+            } else {
+                val restore = watchRows.any { it.id == catalogFocus }
+                val hub = WatchHub(this, watchRows, catalogFocus, ::loadCover, { catalogFocus = it }) { series, resume ->
+                    openDetail(series, resume = resume, resumeLatest = true)
+                }
+                container.addView(hub, lp(-1, 0).apply { weight = 1f })
+                hub.enter(nav, tab, focusNav, restore)
+            }
+            return
+        }
         if (tab == 6) {
             val body = column()
             container.addView(body, lp(-1, 0).apply { weight = 1f })
@@ -950,7 +988,7 @@ class MainActivity : Activity() {
                 HomeFeedScreen(
                     this,
                     homeFeedState,
-                    nav.toList(),
+                    order,
                     { openDetail(it, resume = true, resumeLatest = true) },
                     ::accountFavoriteAction,
                     cloudAccount::favoriteActionLabel,

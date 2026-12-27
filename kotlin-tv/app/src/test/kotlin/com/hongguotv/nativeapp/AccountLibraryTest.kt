@@ -130,7 +130,7 @@ class AccountLibraryTest {
             assertTrue(LibrarySources(activity).accountFavorites)
             assertEquals(listOf("111"), library.favorites().map { it.id })
             @Suppress("UNCHECKED_CAST") val nav = get(activity, "nav") as List<View>
-            assertEquals(7, nav.size)
+            assertEquals(8, nav.size)
         } finally {
             controller.destroy()
         }
