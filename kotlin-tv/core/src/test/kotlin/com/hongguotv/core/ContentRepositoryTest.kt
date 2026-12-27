@@ -983,6 +983,32 @@ class ContentRepositoryTest {
         }
 
     @Test
+    fun storyboardUsesExistingModelAndCannotBreakSelection() {
+        val previous = PlaybackShapeMemory.current()
+        try {
+            for (width in listOf(240, 0)) {
+                PlaybackShapeMemory.restore(PlaybackShape(PlaybackPath.POST_PRELOAD, PlaybackSigner.V5))
+                var requests = 0
+                val repo = repository(interceptVideoTab = false) {
+                    requests++
+                    val json = JSONObject(inlinePlaybackFixture()).put("code", 0)
+                    val thumbs = JSONArray("""[{"img_x_size":$width,"img_y_size":134,"img_x_len":10,
+                        "img_y_len":10,"img_num":68,"interval":1,"img_url":"https://a.douyinpic.com/s"}]""")
+                    json.getJSONObject("data").getJSONObject("123").getJSONObject("video_model")
+                        .put("big_thumbs", thumbs)
+                    json.toString()
+                }
+                val ladder = repo.streamLadder("123", collectQuality = true)
+                assertEquals(720, ladder.select(1080)!!.quality)
+                assertEquals(width > 0, ladder.storyboard != null)
+                assertEquals(1, requests)
+            }
+        } finally {
+            PlaybackShapeMemory.restore(previous)
+        }
+    }
+
+    @Test
     fun diagnosticTiersDoNotChangePlaybackOrder() {
         fun ladder(debug: Boolean) = streamRepository(
             Triple(1080, "bytevc2", "https://example.com/excluded"),

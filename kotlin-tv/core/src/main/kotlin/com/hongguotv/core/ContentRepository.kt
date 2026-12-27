@@ -124,6 +124,9 @@ data class Rendition(
  * decoders at 1920x1088 with width/height checked independently, rejecting portrait sizes.
  */
 class StreamLadder(val renditions: List<Rendition>) {
+    var storyboard: SeekStoryboard? = null
+        internal set
+
     // 采集画质诊断时填充已过滤的档位数字，不持有原始响应，也不参与选流。
     var excludedBytevc2: List<Int> = emptyList()
         internal set
@@ -1443,7 +1446,12 @@ constructor(
         if (excluded != null) inlineRows.forEach { row ->
             row.optJSONObject("video_meta")?.let { recordExcluded(it, "definition") }
         }
-        if (inline.isNotEmpty()) return StreamLadder(inline).apply { excludedBytevc2 = excluded.orEmpty() }
+        fun ladder(rows: List<Rendition>) = StreamLadder(rows).apply {
+            excludedBytevc2 = excluded.orEmpty()
+            // 缩略图元数据异常不能影响播放或触发额外的片源重试。
+            storyboard = runCatching { SeekStoryboard.parse(model) }.getOrNull()
+        }
+        if (inline.isNotEmpty()) return ladder(inline)
         val raw = model.opt("fallback_api") ?: run {
             // 非空 video_list 解析后没有任何可用档位（典型为全档 bytevc2）：属于确定性不可播。
             if (inlineRows.isNotEmpty()) throw NoPlayableQualityException()
@@ -1531,7 +1539,7 @@ constructor(
             if (videoList.length() > 0) throw NoPlayableQualityException()
             throw IOException("没有电视可播放的清晰度，请稍后再试或选择其他剧集")
         }
-        return StreamLadder(renditions).apply { excludedBytevc2 = excluded.orEmpty() }
+        return ladder(renditions)
     }
 
     private fun readPlaybackFallback(url: String, client: OkHttpClient): JSONObject? {

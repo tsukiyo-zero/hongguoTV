@@ -441,6 +441,56 @@ class MainActivity : Activity() {
         pendingSeek = null
     }
 
+    private val previewSupported by lazy { SeekPreview.supported(this) }
+    private var preview: SeekPreview? = null
+    private val seekGesture = SeekGesture(main, ::previewPosition, ::finishPreview)
+
+    private fun previewPosition(position: Long, held: Boolean) {
+        val p = player ?: return
+        seekFeedback = SeekSteps.feedback(position - p.currentPosition)
+        seekFeedbackUntil = android.os.SystemClock.uptimeMillis() + 1000
+        showHud()
+        if (!held) return
+        val board = video?.storyboard ?: return
+        val overlay = preview ?: SeekPreview(this).also { preview = it }
+        overlay.show(root, hud, board, position, p.duration.coerceAtLeast(1), formatTime(position))
+    }
+
+    private fun finishPreview(position: Long?, delay: Long) {
+        preview?.hide()
+        if (position == null) {
+            seekFeedbackUntil = 0
+            if (screen == "player" && ::hud.isInitialized) updatePlaybackText()
+            return
+        }
+        pendingSeek = position
+        main.postDelayed(seekRunnable, delay)
+        updatePlaybackText()
+    }
+
+    private fun releasePreview() {
+        seekGesture.cancel()
+        preview?.release()
+        preview = null
+    }
+
+    private fun previewKey(event: KeyEvent): Boolean {
+        if (seekGesture.dispatch(event)) return true
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 ||
+            (event.keyCode != KeyEvent.KEYCODE_DPAD_LEFT && event.keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) ||
+            panel || playError || !playbackReady || waitingForFirstFrame || switchingSeason ||
+            relaySessionId != null || video?.storyboard == null || preview?.failed == true || !previewSupported
+        ) return false
+        val p = player ?: return false
+        if (p.duration <= 0) return false
+        main.removeCallbacks(seekRunnable)
+        holdSpeed.cancel()
+        val base = pendingSeek ?: p.currentPosition
+        pendingSeek = null
+        seekGesture.begin(event, base, p.duration, seekSeconds)
+        return true
+    }
+
     private fun dp(value: Number) = (value.toFloat() * resources.displayMetrics.density).toInt()
 
     private fun widthDp() = resources.displayMetrics.widthPixels / resources.displayMetrics.density
@@ -3250,6 +3300,7 @@ class MainActivity : Activity() {
             screen == "player" && player != null && playerView != null && (!playError || recovering)
         holdSpeed.cancel()
         val selectedIndex = index.coerceIn(0, data.episodes.lastIndex)
+        releasePreview()
         val selectedEpisodeId = data.episodes[selectedIndex]
         val maxQuality = library.maxQuality
         val preparedRelay =
@@ -3988,6 +4039,8 @@ class MainActivity : Activity() {
 
     /** 保留各播放来源的资源交接顺序，只统一下一集的界面和恢复状态。 */
     private fun resetQueuedPlayback(title: String, completed: Boolean) {
+        releasePreview()
+        main.removeCallbacks(seekRunnable)
         holdSpeed.cancel()
         relayCurrentCompleted = false
         readySince = android.os.SystemClock.elapsedRealtime()
@@ -5558,6 +5611,7 @@ class MainActivity : Activity() {
     }
 
     private fun playerFailure(problem: Throwable) {
+        releasePreview()
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
         flushPendingRelayStop()
@@ -5707,6 +5761,7 @@ class MainActivity : Activity() {
     }
 
     private fun hidePlaybackOverlay() {
+        seekGesture.cancel()
         main.removeCallbacks(hideHud)
         if (waitingForFirstFrame && !playError && !hideAutoplayOverlay) {
             hud.visibility = View.VISIBLE
@@ -5800,9 +5855,10 @@ class MainActivity : Activity() {
         }
         val p = player ?: return
         val duration = relayEpisodePosition(relayBaseOffsetMs, p.duration.coerceAtLeast(0))
-        val position = pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
+        val position = seekGesture.target ?: pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
         val state =
             when {
+                seekGesture.held -> "松开定位 · 返回取消"
                 android.os.SystemClock.uptimeMillis() < seekFeedbackUntil -> seekFeedback
                 p.playbackState == Player.STATE_BUFFERING -> "缓冲中"
                 p.playbackState == Player.STATE_ENDED -> when (seasonState) {
@@ -5854,6 +5910,7 @@ class MainActivity : Activity() {
         )
 
     private fun seekTo(position: Long) {
+        seekGesture.cancel()
         if (switchingSeason) cancelNextSeason()
         val p = player ?: return
         if (!playbackReady || p.duration <= 0) return
@@ -5905,6 +5962,7 @@ class MainActivity : Activity() {
     }
 
     private fun stopForSleep() {
+        seekGesture.cancel()
         holdSpeed.cancel()
         cancelNextSeason()
         sleepStopped = true
@@ -6395,6 +6453,7 @@ class MainActivity : Activity() {
         oldPanel?.dismiss()
         foreground = wasForeground
         main.removeCallbacks(hideHud)
+        releasePreview()
         main.removeCallbacks(seekRunnable)
         pendingSeek = null
         relayBaseOffsetMs = 0L
@@ -6501,11 +6560,15 @@ class MainActivity : Activity() {
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
-        if (!hasFocus) holdSpeed.cancel()
+        if (!hasFocus) {
+            holdSpeed.cancel()
+            seekGesture.cancel()
+        }
         super.onWindowFocusChanged(hasFocus)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (screen == "player" && previewKey(event)) return true
         if (screen == "player" && holdSpeed.dispatch(event,
                 !panel && !playError && playbackReady && player?.isPlaying == true)) return true
         if (navigation.enter(event, root)) return true
@@ -6585,6 +6648,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        releasePreview()
         holdSpeed.cancel()
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
@@ -6631,7 +6695,10 @@ class MainActivity : Activity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (::artwork.isInitialized) artwork.trimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) cancelPrefetch()
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            releasePreview()
+            cancelPrefetch()
+        }
     }
 
     // 页面销毁时释放播放器、请求和工作线程，避免资源继续持有旧 Activity。

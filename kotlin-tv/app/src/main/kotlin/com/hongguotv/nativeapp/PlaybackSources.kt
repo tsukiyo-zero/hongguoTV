@@ -150,7 +150,7 @@ internal fun openStream(
     val ladder = repository.streamLadder(id, metadataAhead, speculative, collectQuality = true)
     fun tryOrder(order: List<Rendition>, trackCheck: (VideoTracks.Track?) -> Boolean): OpenedStream? {
         for (rendition in order) {
-            val video = RemoteVideo(http, rendition.toStreamInfo())
+            val video = RemoteVideo(http, rendition.toStreamInfo(), ladder.storyboard)
             try {
                 video.prepare(initialBytes)
                 val track = video.trackInfo()
