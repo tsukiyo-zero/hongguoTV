@@ -39,7 +39,18 @@ internal class HoldSpeed(
 ) {
     private var pendingKey: Int? = null
     private var active = false
-    private val start = Runnable { if (pendingKey != null) active = begin() }
+    // 部分模拟器把回车长按拆成连续的抬起与按下。短暂等待下一次按下，只对键盘生效。
+    private var released = false
+    private var thresholdReached = false
+    private val finish = Runnable {
+        val shortPress = !active
+        cancel()
+        if (shortPress) tap()
+    }
+    private val start = Runnable {
+        thresholdReached = true
+        if (!released && pendingKey != null) active = begin()
+    }
 
     fun dispatch(event: KeyEvent, enabled: Boolean): Boolean {
         val key = event.keyCode
@@ -48,13 +59,27 @@ internal class HoldSpeed(
             return false
         }
         if (event.action == KeyEvent.ACTION_UP && pendingKey == key) {
-            val shortPress = !active && !event.isCanceled
-            cancel()
-            if (shortPress) tap()
+            when {
+                event.isCanceled -> cancel()
+                key == KeyEvent.KEYCODE_ENTER -> {
+                    released = true
+                    handler.removeCallbacks(finish)
+                    handler.postDelayed(finish, 120L)
+                }
+                else -> finish.run()
+            }
             return true
         }
         if (event.action != KeyEvent.ACTION_DOWN) return false
-        if (event.repeatCount != 0) return pendingKey == key
+        if (pendingKey == key) {
+            if (released) {
+                handler.removeCallbacks(finish)
+                released = false
+                if (thresholdReached && !active) active = begin()
+            }
+            return true
+        }
+        if (event.repeatCount != 0) return false
         cancel()
         if (!enabled) return false
         pendingKey = key
@@ -65,6 +90,9 @@ internal class HoldSpeed(
     fun cancel() {
         if (pendingKey == null) return
         handler.removeCallbacks(start)
+        handler.removeCallbacks(finish)
+        released = false
+        thresholdReached = false
         pendingKey = null
         if (active) {
             active = false

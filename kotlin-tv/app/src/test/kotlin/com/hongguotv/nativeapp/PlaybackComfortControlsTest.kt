@@ -21,6 +21,50 @@ import org.robolectric.annotation.LooperMode
 @Config(sdk = [23, 26])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PlaybackComfortControlsTest {
+    @Test fun enterRepeatedClicksBecomeOneHold() {
+        val actions = mutableListOf<String>()
+        val loop = Looper.getMainLooper()
+        val hold = HoldSpeed(Handler(loop), { actions.add("tap") }, { actions.add("boost") }, { actions.add("end") })
+        fun send(action: Int) = hold.dispatch(KeyEvent(action, KeyEvent.KEYCODE_ENTER), true)
+        fun advance(ms: Long) = shadowOf(loop).idleFor(ms, TimeUnit.MILLISECONDS)
+        send(KeyEvent.ACTION_DOWN)
+        advance(ViewConfiguration.getLongPressTimeout().toLong() - 30)
+        send(KeyEvent.ACTION_UP)
+        advance(45)
+        assertTrue(actions.isEmpty())
+        repeat(15) {
+            send(KeyEvent.ACTION_DOWN)
+            send(KeyEvent.ACTION_UP)
+            advance(40)
+        }
+        assertEquals(listOf("boost"), actions)
+        advance(120)
+        assertEquals(listOf("boost", "end"), actions)
+        send(KeyEvent.ACTION_DOWN)
+        send(KeyEvent.ACTION_UP)
+        advance(121)
+        assertEquals("tap", actions.last())
+        send(KeyEvent.ACTION_DOWN)
+        send(KeyEvent.ACTION_UP)
+        hold.cancel()
+        advance(500)
+        assertEquals(3, actions.size)
+    }
+
+    @Test fun repeatedDownWithoutRepeatCountKeepsOriginalTimer() {
+        val loop = Looper.getMainLooper()
+        var boosts = 0
+        val hold = HoldSpeed(Handler(loop), { fail() }, { boosts++; true }, {})
+        val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)
+        val timeout = ViewConfiguration.getLongPressTimeout().toLong()
+        repeat(3) {
+            hold.dispatch(down, true)
+            shadowOf(loop).idleFor(timeout / 2 + 1, TimeUnit.MILLISECONDS)
+        }
+        assertEquals(1, boosts)
+        hold.cancel()
+    }
+
     @Test fun tapHoldAndInterrupt() {
         val actions = mutableListOf<String>()
         val loop = Looper.getMainLooper()
