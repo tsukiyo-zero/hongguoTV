@@ -93,18 +93,17 @@ internal class WatchHub(
         val info = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(label(13, TvStyle.accent).apply { text = "我的追剧" })
-            addView(title, LayoutParams(-1, -2).apply { topMargin = dp(5) })
-            addView(meta, LayoutParams(-1, -2).apply { topMargin = dp(6) })
-            addView(progress, LayoutParams(-1, dp(3)).apply { topMargin = dp(9) })
+            addView(title, LayoutParams(-1, -2))
+            addView(meta, LayoutParams(-1, -2).apply { topMargin = dp(if (compact) 3 else 6) })
+            addView(progress, LayoutParams(-1, dp(3)).apply { topMargin = dp(if (compact) 3 else 9) })
             addView(row().apply {
-                addView(play, LayoutParams(dp(116), dp(40)))
-                addView(details, LayoutParams(dp(116), dp(40)).apply { leftMargin = dp(10) })
-            }, LayoutParams(-1, -2).apply { topMargin = dp(12) })
+                addView(play, LayoutParams(dp(116), dp(if (compact) 34 else 40)))
+                addView(details, LayoutParams(dp(116), dp(if (compact) 34 else 40)).apply { leftMargin = dp(10) })
+            }, LayoutParams(-1, -2).apply { topMargin = dp(if (compact) 3 else 12) })
         }
         hero.setPadding(dp(22), dp(6), dp(20), dp(6))
         hero.addView(info, LayoutParams(0, -1, 1f).apply { rightMargin = dp(36) })
-        addView(hero, LayoutParams(-1, 0, 1.1f))
+        addView(hero, LayoutParams(-1, 0, if (compact) 1.25f else 1.1f))
         addView(row().apply {
             addView(heading, LayoutParams(0, -2, 1f))
             addView(counter)
@@ -190,12 +189,12 @@ internal class WatchHub(
         }
     }
 
-    fun enter(nav: List<View>, tab: Int, focusNav: Boolean, restoreCard: Boolean) {
-        play.nextFocusUpId = nav[tab].id
-        details.nextFocusUpId = nav[tab].id
-        nav.forEach { it.nextFocusDownId = play.id }
+    fun enter(upper: View, sources: List<View>, nav: View, focusNav: Boolean, restoreCard: Boolean) {
+        play.nextFocusUpId = upper.id
+        details.nextFocusUpId = upper.id
+        sources.forEach { it.nextFocusDownId = play.id }
         when {
-            focusNav -> nav[tab]
+            focusNav -> nav
             restoreCard -> cards[index % count]
             else -> play
         }.requestFocus()

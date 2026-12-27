@@ -12,6 +12,12 @@ internal class LibrarySources(context: Context) {
             prefs.edit().putBoolean("account_favorites", value).apply()
         }
 
+    var continueWatching: Boolean
+        get() = prefs.getBoolean("continue_watching", false)
+        set(value) {
+            prefs.edit().putBoolean("continue_watching", value).apply()
+        }
+
     var accountHistory: Boolean
         get() = prefs.getBoolean("account_history", false)
         set(value) {
