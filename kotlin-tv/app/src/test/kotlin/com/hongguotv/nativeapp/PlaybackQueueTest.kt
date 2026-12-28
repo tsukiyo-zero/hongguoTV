@@ -14,6 +14,9 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -175,6 +178,169 @@ class PlaybackQueueTest {
             set(activity, "foreground", false)
             controller.destroy()
         }
+    }
+
+    private fun finaleButtons(activity: MainActivity): List<TextView> {
+        val panel = get(activity, "finalePanel") as FinalePanel
+        return (0 until panel.childCount).map { panel.getChildAt(it) }
+            .filterIsInstance<LinearLayout>().filter { it.visibility == android.view.View.VISIBLE }
+            .flatMap { row -> (0 until row.childCount).map { row.getChildAt(it) as TextView } }
+            .filter { it.visibility == android.view.View.VISIBLE }
+    }
+
+    @Test fun finaleNeverLoadsForOrdinaryEpisodesOrSleepStop() = fixture { activity, fake, library, _ ->
+        val requests = blockDuplicateMetadataRequests(activity)
+        library.autoNext = false
+        fake.state = Player.STATE_ENDED
+        val data = get(activity, "detail") as Detail
+        invoke(activity, "onEpisodeEnded", data, fake.player)
+        assertNull(get(activity, "finalePanel"))
+        set(activity, "episodeIndex", 2)
+        library.autoNext = true
+        library.seasonAutoplay = true
+        set(activity, "requestedAutoplay", true)
+        (get(activity, "sleepTimer") as SleepTimer).afterEpisodes(1)
+        invoke(activity, "onEpisodeEnded", data, fake.player)
+        assertTrue(get(activity, "sleepStopped") as Boolean)
+        assertNull(get(activity, "finalePanel"))
+        assertNull((get(activity, "finaleWork") as PageWork).workJob)
+        assertEquals(0, requests.get())
+    }
+
+    @Test fun finaleRestoresSuggestionAfterDetailsWithoutRestartingPlayback() = fixture { activity, fake, library, _ ->
+        val calls = AtomicInteger()
+        val repo = ContentRepository(OkHttpClient.Builder().addInterceptor { chain ->
+            calls.incrementAndGet()
+            if (!chain.request().url.encodedPath.contains("/plan/")) throw java.io.IOException("测试不加载详情")
+            val plan = """{"code":0,"data":[
+                {"show_type":547,"video_data":[{"series_id":"201","title":"接续测试第二季","content_type":1007}]},
+                {"show_type":506,"cell_data":[{"video_data":[
+                    {"series_id":"301","title":"第一部","content_type":1,"episode_cnt":7,"cover":"a"},
+                    {"series_id":"302","title":"第二部","content_type":1004,"episode_cnt":8,"cover":"b"}
+                ]}]}]}"""
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("ok")
+                .body(plan.toResponseBody()).build()
+        }.build())
+        set(activity, "repository", repo)
+        library.seasonAutoplay = false
+        set(activity, "episodeIndex", 2)
+        set(activity, "directPlayback", true)
+        fake.state = Player.STATE_ENDED
+        invoke(activity, "onEpisodeEnded", get(activity, "detail")!!, fake.player)
+        val initial = finaleButtons(activity)
+        assertEquals(listOf("重播本集", "选集"), initial.map { it.text })
+        assertTrue(initial.first().hasFocus())
+        initial.last().requestFocus()
+        (get(activity, "finaleWork") as PageWork).workJob!!.get(5, TimeUnit.SECONDS)
+        ShadowLooper.idleMainLooper()
+        val actions = finaleButtons(activity)
+        assertEquals(1, calls.get())
+        assertEquals(listOf("重播本集", "查看下一季", "选集", "看看其他剧"), actions.map { it.text })
+        assertTrue(initial.last().hasFocus())
+        assertEquals(actions[1].id, actions[2].nextFocusLeftId)
+        actions.last().performClick()
+        val cards = finaleButtons(activity)
+        assertEquals(listOf("第一部", "第二部"), cards.map { it.text })
+        assertEquals(cards.last().id, cards.first().nextFocusRightId)
+        assertTrue(cards.first().hasFocus())
+        cards.last().requestFocus()
+        cards.last().performClick()
+        assertEquals("detail", get(activity, "screen"))
+        assertEquals("302", (get(activity, "pendingDetail") as Series).id)
+        assertTrue("release" in fake.calls)
+        invoke(activity, "goBack")
+        assertEquals("finale", get(activity, "screen"))
+        assertEquals(true, get(activity, "directPlayback"))
+        assertTrue(finaleButtons(activity).last().hasFocus())
+        invoke(activity, "goBack")
+        assertEquals("看看其他剧", finaleButtons(activity).single { it.hasFocus() }.text)
+        assertFalse("play" in fake.calls)
+        assertNull(get(activity, "player"))
+    }
+
+    @Test fun replayCancelsOutstandingRecommendationsAndLateResultCannotReopenPanel() =
+        fixture { activity, fake, library, _ ->
+            library.autoNext = false
+            fake.state = Player.STATE_ENDED
+            set(activity, "episodeIndex", 2)
+            blockDuplicateMetadataRequests(activity)
+            invoke(activity, "onEpisodeEnded", get(activity, "detail")!!, fake.player)
+            val task = get(activity, "finaleWork") as PageWork
+            task.workJob!!.get(5, TimeUnit.SECONDS)
+            finaleButtons(activity).first().performClick()
+            ShadowLooper.idleMainLooper()
+            assertTrue("seekTo" in fake.calls && "play" in fake.calls)
+            assertNull(task.workJob)
+            assertNull(get(activity, "finalePanel"))
+            assertFalse(get(activity, "panel") as Boolean)
+        }
+
+    @Test fun seasonLookupTakesPriorityAndOnlyFallsBackWhenStillAtTheEnd() =
+        fixture { activity, fake, library, _ ->
+            library.seasonAutoplay = true
+            library.autoNext = true
+            val calls = AtomicInteger()
+            set(activity, "repository", ContentRepository(OkHttpClient.Builder().addInterceptor { chain ->
+                calls.incrementAndGet()
+                val result = """{"code":0,"data":[{"show_type":547,"video_data":[
+                    {"series_id":"201","title":"接续测试第二季","content_type":1007}
+                ]}]}"""
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("ok")
+                    .body(result.toResponseBody()).build()
+            }.build()))
+            fake.state = Player.STATE_ENDED
+            set(activity, "episodeIndex", 2)
+            set(activity, "requestedAutoplay", true)
+            set(activity, "pausedForLifecycle", false)
+            invoke(activity, "onEpisodeEnded", get(activity, "detail")!!, fake.player)
+            assertEquals("WAITING", get(activity, "seasonState")?.toString())
+            assertNull(get(activity, "finalePanel"))
+            (get(activity, "pageWork") as PageWork).workJob!!.get(5, TimeUnit.SECONDS)
+            ShadowLooper.idleMainLooper()
+            assertEquals("UNMATCHED", get(activity, "seasonState")?.toString())
+            (get(activity, "finaleWork") as PageWork).workJob!!.get(5, TimeUnit.SECONDS)
+            ShadowLooper.idleMainLooper()
+            assertEquals(listOf("重播本集", "查看下一季", "选集"), finaleButtons(activity).map { it.text })
+            assertFalse("play" in fake.calls)
+            assertEquals(1, calls.get())
+            invoke(activity, "goBack")
+            assertNull(get(activity, "finalePanel"))
+            assertEquals("player", get(activity, "screen"))
+            invoke(activity, "showAfterSeasonLookup")
+            assertNull(get(activity, "finalePanel"))
+        }
+
+    @Test fun finaleRestoresEpisodeAnchorAndNextSeasonFocusOnReturn() =
+        fixture { activity, fake, _, _ ->
+            val data = get(activity, "detail") as Detail
+            val next = RelatedWork(Series("202", "接续测试第二季"), "", false)
+            val visit = FinaleVisit(SeriesFinale(next), null, false)
+            set(activity, "player", null)
+            invoke(activity, "restoreFinale", data, visit)
+            val buttons = finaleButtons(activity)
+            assertEquals("下一季详情", buttons.single { it.hasFocus() }.text)
+            buttons.last().requestFocus()
+            val snapshot = (get(activity, "finalePanel") as FinalePanel).snapshot(false)
+            invoke(activity, "restoreFinale", data, snapshot)
+            assertEquals("选集", finaleButtons(activity).single { it.hasFocus() }.text)
+            assertFalse("play" in fake.calls)
+        }
+
+    @Test fun seekFromFinaleClearsPendingTapAndClosesPanel() = fixture { activity, fake, library, _ ->
+        library.autoNext = false
+        fake.state = Player.STATE_ENDED
+        set(activity, "episodeIndex", 2)
+        blockDuplicateMetadataRequests(activity)
+        invoke(activity, "onEpisodeEnded", get(activity, "detail")!!, fake.player)
+        assertNotNull(get(activity, "finalePanel"))
+        set(activity, "pendingSeek", 80000L)
+        val handler = get(activity, "main") as android.os.Handler
+        handler.postDelayed(get(activity, "seekRunnable") as Runnable, 200)
+        invoke(activity, "seekTo", 30000L)
+        assertNull(get(activity, "finalePanel"))
+        assertNull(get(activity, "pendingSeek"))
+        ShadowLooper.idleMainLooper(300, TimeUnit.MILLISECONDS)
+        assertEquals(1, fake.calls.count { it == "seekTo" })
     }
 
     private fun arrow(activity: MainActivity, time: Long, up: Boolean = false, repeat: Int = 0) {

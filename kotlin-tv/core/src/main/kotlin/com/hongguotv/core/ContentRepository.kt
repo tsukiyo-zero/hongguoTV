@@ -725,9 +725,18 @@ constructor(
         return CatalogPage(valid(list), tab.optBoolean("has_more", false) && page < 100)
     }
 
-    private val relatedCache = linkedMapOf<String, List<RelatedWork>>()
+    private val relatedCache = linkedMapOf<String, RelatedPlan>()
 
-    fun related(id: String, force: Boolean = false): List<RelatedWork> {
+    fun related(id: String, force: Boolean = false): List<RelatedWork> = relatedPlan(id, force).works
+
+    /** 剧终优先复用详情或跨季查询，跨季刚失败时不再重复请求。 */
+    fun finale(current: Series, cacheOnly: Boolean = false): SeriesFinale {
+        val plan = if (cacheOnly) synchronized(relatedCache) { relatedCache[current.id] }
+            else relatedPlan(current.id, false)
+        return if (plan == null) SeriesFinale() else RelatedWorks.finale(current, plan)
+    }
+
+    private fun relatedPlan(id: String, force: Boolean): RelatedPlan {
         require(id.matches(VidFormat.PATTERN))
         if (!force)
             synchronized(relatedCache) {
@@ -780,8 +789,9 @@ constructor(
                     failure = IOException("相关作品接口暂无响应")
                     continue
                 }
-                val rows = RelatedWorks.parse(raw, id)
+                val rows = RelatedWorks.parsePlan(raw, id)
                 synchronized(relatedCache) {
+                    relatedCache.remove(id)
                     if (relatedCache.size >= 8) relatedCache.remove(relatedCache.keys.first())
                     relatedCache[id] = rows
                 }

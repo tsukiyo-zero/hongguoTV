@@ -4,6 +4,10 @@ package com.hongguotv.core
 import java.io.IOException
 import org.json.JSONObject
 
+data class SeriesFinale(val next: RelatedWork? = null, val suggestions: List<Series> = emptyList())
+
+internal data class RelatedPlan(val works: List<RelatedWork>, val suggestions: List<Series>)
+
 data class RelatedWork(val series: Series, val season: String, val upcoming: Boolean, val seasonIndex: Int = 0) {
     val label
         get() =
@@ -45,7 +49,25 @@ object RelatedWorks {
     )
 
     /** Conservative: identical title stem, consecutive season, unique playable candidate. */
-    fun nextSeason(current: Series, rows: List<RelatedWork>): RelatedWork? {
+    fun nextSeason(current: Series, rows: List<RelatedWork>): RelatedWork? =
+        consecutiveSeason(current, rows, includeUpcoming = false)
+
+    internal fun finale(current: Series, plan: RelatedPlan): SeriesFinale {
+        val currentStem = stem(current.title)
+        val suggestions = plan.suggestions.asSequence()
+            .filter { it.id != current.id && stem(it.title) != currentStem }
+            .filter { series ->
+                // 从其他剧的第一季开始看，避免把用户直接带到故事中段。
+                val suffix = seasonSuffix.find(series.title.trim())
+                suffix == null || seasonNumber(suffix.groupValues[1]) == 1
+            }
+            .distinctBy { stem(it.title) }
+            .take(3)
+            .toList()
+        return SeriesFinale(consecutiveSeason(current, plan.works, includeUpcoming = true), suggestions)
+    }
+
+    private fun consecutiveSeason(current: Series, rows: List<RelatedWork>, includeUpcoming: Boolean): RelatedWork? {
         val title = current.title.trim()
         val suffix = seasonSuffix.find(title)
         val number = suffix?.groupValues?.get(1)?.let(::seasonNumber) ?: if (suffix == null) 1 else return null
@@ -56,18 +78,19 @@ object RelatedWorks {
             val candidateSuffix = seasonSuffix.find(candidateTitle)
             val fromTitle = candidateSuffix?.groupValues?.get(1)?.let(::seasonNumber)
             val index = row.seasonIndex.takeIf { it > 0 } ?: fromTitle
-            !row.upcoming && row.series.id != current.id && index == number + 1 &&
+            (includeUpcoming || !row.upcoming) && row.series.id != current.id && index == number + 1 &&
                 (fromTitle == null || fromTitle == index) &&
                 stem(candidateTitle) == currentStem
         }.singleOrNull()
     }
 
-    fun parse(raw: String, currentId: String): List<RelatedWork> {
+    fun parse(raw: String, currentId: String): List<RelatedWork> = parsePlan(raw, currentId).works
+
+    internal fun parsePlan(raw: String, currentId: String): RelatedPlan {
         val root = JSONObject(raw)
         if (root.optInt("code", -1) != 0) throw IOException("相关作品接口暂不可用")
-        val cells = root.optJSONArray("data") ?: throw IOException("相关作品数据格式已变化")
-        return cells
-            .objects()
+        val cells = root.optJSONArray("data")?.objects() ?: throw IOException("相关作品数据格式已变化")
+        val works = cells
             .filter { it.optInt("show_type") == 547 || it.str("cell_name") == "相关作品" }
             .flatMap { cell -> cell.optJSONArray("video_data")?.objects().orEmpty() }
             .mapNotNull { row ->
@@ -103,5 +126,27 @@ object RelatedWorks {
             }
             .distinctBy { it.series.id }
             .sortedWith(compareBy<RelatedWork> { it.seasonIndex.takeIf { n -> n > 0 } ?: Int.MAX_VALUE })
+        // 仅在猜你喜欢子卡中识别真人剧类型 1，相关作品中的同一编号可能是小说。
+        val suggestions = cells.asSequence()
+            .filter { it.optInt("show_type") == 506 }
+            .flatMap { it.optJSONArray("cell_data")?.objects().orEmpty().asSequence() }
+            .flatMap { it.optJSONArray("video_data")?.objects().orEmpty().asSequence() }
+            .mapNotNull { row ->
+                val type = row.optInt("content_type")
+                val count = row.optInt("episode_cnt")
+                if ((type != 1 && type != 1004) || count <= 0 || row.optBoolean("disable_play") ||
+                    row.optInt("season_index") > 1)
+                    return@mapNotNull null
+                val id = row.str("series_id")
+                val title = row.str("title")
+                val cover = cleanUrl(row.str("cover"))
+                if (!VidFormat.isValid(id) || id == currentId || title.isBlank() || cover.isBlank() ||
+                    works.any { it.series.id == id && (it.upcoming || it.seasonIndex > 1) }) return@mapNotNull null
+                Series(id, title, cover, badge = "全 ${count} 集")
+            }
+            .distinctBy { it.id }
+            .take(12)
+            .toList()
+        return RelatedPlan(works, suggestions)
     }
 }
