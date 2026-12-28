@@ -497,12 +497,13 @@ class MainActivity : Activity() {
         val board = video?.storyboard ?: return
         val p = player ?: return
         val data = detail ?: return
-        if (preview?.canWarm == false || !previewMemory.allowWarmup || !foreground ||
+        if (!previewMemory.allowWarmup || !foreground ||
             p.playbackState != Player.STATE_READY || waitingForFirstFrame ||
             !playbackReady || playError || sleepStopped || relaySessionId != null || readySince == 0L ||
             seekGesture.target != null || pendingSeek != null
         ) return
         val position = p.currentPosition
+        if (preview?.canWarm(board, position) == false) return
         val needsNext = library.autoNext && sleepTimer.episodesLeft != 1 &&
             episodeIndex < data.episodes.lastIndex && queuedNext == null && queuedRelay == null &&
             prefetchSchedule.directAttempts == 0
@@ -540,7 +541,10 @@ class MainActivity : Activity() {
     }
 
     private fun finishPreview(position: Long?, tap: Boolean) {
-        if (!tap) clearTapImage()
+        if (!tap) {
+            clearTapImage()
+            if (screen == "player" && ::hud.isInitialized && hud.visibility == View.VISIBLE) scheduleHudHide()
+        }
         if (position == null) {
             seekFeedbackUntil = 0
             if (screen == "player" && ::hud.isInitialized) updatePlaybackText()
@@ -562,6 +566,7 @@ class MainActivity : Activity() {
     private fun releasePreview() {
         seekIndicator.reset()
         seekGesture.cancel()
+        main.removeCallbacks(hideHud)
         cancelPendingTap()
         releasePreviewImages()
     }
@@ -5950,8 +5955,13 @@ class MainActivity : Activity() {
         hud.visibility = View.VISIBLE
         updateClock()
         updatePlaybackText()
+        scheduleHudHide()
+    }
+
+    private fun scheduleHudHide() {
         main.removeCallbacks(hideHud)
-        if (player?.isPlaying == true) main.postDelayed(hideHud, if (panel) 8000 else 4500)
+        // 到达片头或片尾后目标不再变化，松键或取消前保持控制栏可见。
+        if (!seekGesture.held && player?.isPlaying == true) main.postDelayed(hideHud, if (panel) 8000 else 4500)
     }
 
     private fun updatePlaybackText() {
@@ -6592,7 +6602,6 @@ class MainActivity : Activity() {
         episodePanel = null
         oldPanel?.dismiss()
         foreground = wasForeground
-        main.removeCallbacks(hideHud)
         releasePreview()
         main.removeCallbacks(seekRunnable)
         pendingSeek = null

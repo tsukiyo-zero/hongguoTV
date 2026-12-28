@@ -215,7 +215,7 @@ class SeekPreviewTest {
         }
         view.warm(board, 0)
         view.cancelDownload()
-        assertTrue(view.canWarm)
+        assertTrue(view.canWarm(board, 0))
         view.warm(board, 0)
         view.warm(board, 0)
         assertEquals(2, tasks.size)
@@ -224,7 +224,7 @@ class SeekPreviewTest {
         view.show(root, root, board, 12000, 100000, "", false, cacheOnly = true)
         assertEquals(View.VISIBLE, view.visibility)
         assertEquals(1, decoded)
-        assertFalse(view.canWarm)
+        assertFalse(view.canWarm(board, 0))
         view.release()
     }
 
@@ -252,6 +252,39 @@ class SeekPreviewTest {
         ShadowLooper.idleMainLooper()
         assertEquals(1, decoded)
         assertEquals(View.VISIBLE, view.visibility)
+        view.release()
+    }
+
+    @Test @Config(sdk = [29])
+    fun naturalPlaybackWarmsNextSheetAndTapUsesItWithoutLongPress() {
+        val root = FrameLayout(RuntimeEnvironment.getApplication())
+        val tasks = mutableListOf<Runnable>()
+        val board = requireNotNull(SeekStoryboard.parse(JSONObject("""{"big_thumbs":[{
+            "img_x_size":136,"img_y_size":240,"img_x_len":10,"img_y_len":10,"interval":1,
+            "img_num":145,"img_urls":["https://a.douyinpic.com/1","https://a.douyinpic.com/2"]}]}""")))
+        val view = SeekPreview(root.context, { tasks.add(it) }) { _, _ ->
+            Bitmap.createBitmap(680, 1200, Bitmap.Config.ARGB_8888)
+        }
+        view.warm(board, 0)
+        view.warm(board, 100000)
+        tasks.single().run()
+        ShadowLooper.idleMainLooper()
+        assertFalse(view.canWarm(board, 99999))
+        assertTrue(view.canWarm(board, 100000))
+        view.warm(board, 100000)
+        view.cancelDownload()
+        view.warm(board, 101000)
+        assertEquals(3, tasks.size)
+        tasks.drop(1).forEach { it.run() }
+        ShadowLooper.idleMainLooper()
+        fun tap(ms: Long) = view.show(root, root, board, ms, 145000, "", false, cacheOnly = true)
+        tap(110000)
+        assertEquals(View.VISIBLE, view.visibility)
+        assertFalse(view.canWarm(board, 0))
+        view.hide()
+        tap(50000)
+        assertEquals(View.GONE, view.visibility)
+        assertEquals(3, tasks.size)
         view.release()
     }
 

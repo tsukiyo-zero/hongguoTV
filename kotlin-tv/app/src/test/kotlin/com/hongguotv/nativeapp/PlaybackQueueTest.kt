@@ -203,6 +203,28 @@ class PlaybackQueueTest {
         assertEquals(1, fake.calls.count { it == "seekTo" })
     }
 
+    @Test @Config(sdk = [29])
+    fun holdingAtEndKeepsTargetUntilReleaseAndRestartsHudTimer() = fixture { activity, fake, _, _ ->
+        val handler = get(activity, "main") as android.os.Handler
+        val hide = get(activity, "hideHud") as Runnable
+        fake.currentMs = 89000L
+        arrow(activity, 0)
+        repeat(12) {
+            ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS)
+            arrow(activity, (it + 1) * 500L, repeat = it + 1)
+            assertFalse(handler.hasCallbacks(hide))
+        }
+        assertEquals(89500L, (get(activity, "seekGesture") as SeekGesture).target)
+        assertFalse("seekTo" in fake.calls)
+        arrow(activity, 6001, up = true)
+        assertEquals(1, fake.calls.count { it == "seekTo" })
+        assertTrue(handler.hasCallbacks(hide))
+        arrow(activity, 6100)
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS)
+        invoke(activity, "releasePreview")
+        assertFalse(handler.hasCallbacks(hide))
+    }
+
     @Test fun earlyRepeatsCannotJumpAndNoStoryboardStillDrags() = fixture { activity, fake, _, _ ->
         set(activity, "waitingForFirstFrame", true)
         arrow(activity, 0)

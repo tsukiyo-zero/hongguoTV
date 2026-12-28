@@ -181,16 +181,20 @@ internal class SeekPreview @JvmOverloads constructor(
     var failed = false
         private set
 
-    // 正片加载可能打断取图，空闲后仅补试一次。
-    private var warmAttempts = 0
-    val canWarm: Boolean
-        get() = sheet == null && !failed && warmAttempts < 2
+    // 每张拼图独立限制自动请求次数，避免反复跨区间时不断下载。
+    private val warmAttempts = mutableMapOf<String, Int>()
+
+    fun canWarm(board: SeekStoryboard, position: Long): Boolean {
+        if (failed || pending != null || latest != null || Build.VERSION.SDK_INT < 29) return false
+        val url = board.frame(position).url
+        return sheet != url && (warmAttempts[url] ?: 0) < 2
+    }
 
     fun warm(board: SeekStoryboard, position: Long) {
-        if (canWarm && Build.VERSION.SDK_INT >= 29) {
-            warmAttempts++
-            request(board, board.frame(position))
-        }
+        if (!canWarm(board, position)) return
+        val frame = board.frame(position)
+        warmAttempts[frame.url] = (warmAttempts[frame.url] ?: 0) + 1
+        request(board, frame)
     }
 
     fun cancelDownload() {
