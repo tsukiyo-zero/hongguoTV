@@ -8,7 +8,6 @@ import android.graphics.*
 import android.os.Build
 import android.os.Handler
 import android.view.Gravity
-import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
@@ -20,147 +19,101 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** 连发后才显示预览。预览位置与真实播放进度分开，退出或切集时不写入历史。 */
+/** 按下只记起点，短按松手走固定步长，长按只提交最后显示的位置。 */
 internal class SeekGesture(
     private val main: Handler,
     private val moved: (Long, Boolean) -> Unit,
-    private val finished: (Long?, Long) -> Unit,
+    private val finished: (Long?) -> Unit,
+    private val currentPosition: () -> Long? = { null },
 ) {
     var target: Long? = null
         private set
-    private var suppressedKey = KeyEvent.KEYCODE_UNKNOWN
-    private var suppressUntil = -1L
-    private var key = 0
-    private var started = 0L
-    private var lastMove = 0L
-    private var limit = 0L
-    private var step = 0L
-    private var clicks = 0
-    private var releasedAt = -1L
-    private var keyboard = false
-    private var burstStart = 0L
-    private var releaseWait = 0L
     var held = false
         private set
-
-    private val watchdog = Runnable { finish(false, 0) }
-    // 部分键盘先发一次瞬时点击，约 420ms 后才开始连发。只延长这类首击的等待，
-    // 遥控器仍用原来的 250ms 合并窗口，标准长按抬起立即定位。
-    private val clickGap = 185L
-    private val keyboardGap = 600L
-    // 蓝叠在绘制和返回时可能把旧连发推迟一百多毫秒，须等按键流安静后再接收同向新操作。
-    private val cancelGap = 300L
-    private val endClicks = Runnable {
-        if (!held && clicks == 2) move(step)
-        finish(false, if (held) 0 else (250 - releaseWait - (releasedAt - started)).coerceAtLeast(0))
+    private var key = 0
+    private var suppressedKey = 0
+    private var started = 0L
+    private var limit = 0L
+    private var step = 0L
+    private var origin = 0L
+    private val watchdog = Runnable { cancel() }
+    private val advance = object : Runnable {
+        private var elapsed = 0
+        override fun run() {
+            if (target == null) return
+            if (!held) {
+                held = true
+                elapsed = 0
+                origin = (currentPosition() ?: origin).coerceIn(0, limit)
+                target = origin
+                moved(origin, true)
+            } else {
+                elapsed += 300
+                move(when {
+                    elapsed < 1500 -> 1000L
+                    elapsed < 3000 -> 2000L
+                    else -> 4000L
+                })
+            }
+            if (target != null) main.postDelayed(this, 300)
+        }
     }
 
     fun begin(event: KeyEvent, base: Long, duration: Long, seconds: Int) {
         key = event.keyCode
         started = event.eventTime
-        burstStart = started
-        keyboard = event.isFromSource(InputDevice.SOURCE_KEYBOARD) || event.deviceId == -1
-        releaseWait = 0L
         limit = (duration - 500).coerceAtLeast(0)
-        held = false
-        clicks = 1
-        releasedAt = -1
+        origin = base
         target = base
         step = SeekSteps.millis(seconds, 0)
-        move(step)
-        main.postDelayed(watchdog, 900)
+        main.postDelayed(advance, 400)
+        main.postDelayed(watchdog, 1200)
     }
 
-    private fun move(step: Long) {
-        val delta = if (key == KeyEvent.KEYCODE_DPAD_RIGHT) step else -step
-        val next = ((target ?: return) + delta).coerceIn(0, limit)
+    private fun move(amount: Long) {
+        val delta = if (key == KeyEvent.KEYCODE_DPAD_RIGHT) amount else -amount
+        val before = target ?: return
+        val next = (before + delta).coerceIn(0, limit)
         target = next
-        moved(next, held)
-    }
-
-    private fun repeatAt(now: Long) {
-        if (!held) {
-            held = true
-            lastMove = now
-            move(0)
-        } else if (now - lastMove >= 230) {
-            lastMove = now
-            move(when {
-                now - started < 2000 -> 1000L
-                now - started < 4000 -> 2000L
-                else -> 3000L
-            })
-        }
+        if (!held || next != before) moved(next, held)
     }
 
     fun dispatch(event: KeyEvent): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
-        val now = event.eventTime
-        // 取消或连播切集后，吃掉旧长按的剩余连发，避免误跳新一集。
-        if (event.keyCode == suppressedKey && suppressedKey != KeyEvent.KEYCODE_UNKNOWN) {
-            if (now <= suppressUntil) {
-                suppressUntil = now + cancelGap
-                return true
-            }
+        if (suppressedKey != 0 && event.keyCode == suppressedKey) {
             if (down && event.repeatCount > 0) return true
-            suppressedKey = KeyEvent.KEYCODE_UNKNOWN
+            suppressedKey = 0
             if (!down) return true
         }
         if (target == null) return false
         if (event.keyCode != key) {
-            if (down) {
-                if (held || event.keyCode == KeyEvent.KEYCODE_BACK) cancel()
-                else if (releasedAt >= 0) endClicks.run()
-                else finish(false, 0)
-            }
+            if (down) cancel()
             return false
         }
-        main.removeCallbacks(watchdog)
-        main.removeCallbacks(endClicks)
-        if (event.isCanceled) {
-            finish(true, 0)
-        } else if (down) {
-            if (releasedAt >= 0) {
-                if (now - releasedAt > releaseWait || (!held && clicks == 2 && now - burstStart > 260)) {
-                    endClicks.run()
-                    return false
-                }
-                // 首击与键盘连发之间的系统延迟不计入密集点击判定。
-                if (clicks == 1 && now - releasedAt > clickGap) burstStart = now
-                clicks++
-            }
-            if (releasedAt < 0 || clicks >= 3) repeatAt(now)
-            releasedAt = -1
-            main.postDelayed(watchdog, 900)
-        } else if (clicks > 1 || (!held && now - started <= 40)) {
-            releasedAt = now
-            releaseWait = if (keyboard && clicks == 1) keyboardGap else clickGap
-            main.postDelayed(endClicks, releaseWait)
-        } else {
-            finish(false, if (held) 0 else (250 - (now - started)).coerceAtLeast(0))
+        if (event.isCanceled) cancel()
+        else if (down) {
+            // 系统连发只用于确认按键仍按住，避免不同遥控器的重复频率改变拖动速度。
+            main.removeCallbacks(watchdog)
+            main.postDelayed(watchdog, 1200)
+        } else if (event.action == KeyEvent.ACTION_UP) {
+            if (!held && event.eventTime - started < 400) move(step)
+            finish(target?.takeIf { it != origin })
         }
         return true
     }
 
     fun cancel() {
-        if (target != null) finish(true, 0)
+        if (target == null) return
+        suppressedKey = key
+        finish(null)
     }
 
-    private fun finish(cancel: Boolean, delay: Long) {
+    private fun finish(position: Long?) {
         main.removeCallbacks(watchdog)
-        main.removeCallbacks(endClicks)
-        if (cancel) {
-            suppressedKey = key
-            suppressUntil = when {
-                clicks > 1 -> android.os.SystemClock.uptimeMillis() + cancelGap
-                releasedAt >= 0 && keyboard -> releasedAt + keyboardGap
-                else -> -1
-            }
-        }
-        val position = target
+        main.removeCallbacks(advance)
         target = null
         held = false
-        finished(if (cancel) null else position, delay)
+        finished(position)
     }
 }
 

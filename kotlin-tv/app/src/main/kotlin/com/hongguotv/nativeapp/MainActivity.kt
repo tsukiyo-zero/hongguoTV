@@ -445,7 +445,7 @@ class MainActivity : Activity() {
     private val previewSupported by lazy { SeekPreview.supported(this) }
     private val previewMemory = PreviewMemory()
     private var preview: SeekPreview? = null
-    private val seekGesture = SeekGesture(main, ::previewPosition, ::finishPreview)
+    private val seekGesture = SeekGesture(main, ::previewPosition, ::finishPreview) { player?.currentPosition }
 
     private fun maybeWarmPreview() {
         val board = video?.storyboard ?: return
@@ -484,7 +484,7 @@ class MainActivity : Activity() {
         overlay.show(root, hud, board, position, p.duration.coerceAtLeast(1), formatTime(position), allowDownload)
     }
 
-    private fun finishPreview(position: Long?, delay: Long) {
+    private fun finishPreview(position: Long?) {
         preview?.hide()
         if (position == null) {
             seekFeedbackUntil = 0
@@ -492,7 +492,7 @@ class MainActivity : Activity() {
             return
         }
         pendingSeek = position
-        main.postDelayed(seekRunnable, delay)
+        seekRunnable.run()
         updatePlaybackText()
     }
 
