@@ -174,48 +174,85 @@ class SeekPreviewTest {
         assertNull(gesture.target)
     }
 
-    @Test fun warmupGivesVideoAndNextEpisodePriority() {
-        fun allowed(stable: Long = 4000, left: Long = 80000, buffer: Long = 20000, speed: Float = 1f,
-                    loading: Boolean = false, busy: Boolean = false, needsNext: Boolean = true, metered: Boolean = false) =
-            PreviewWarmup.allowed(stable, left, buffer, speed, loading, busy, needsNext) { !metered }
+    @Test fun shortEpisodeCanWarmAfterFirstSecond() {
+        fun allowed(stable: Long = 1000, left: Long = 55000, buffer: Long = 8000,
+                    loading: Boolean = true, busy: Boolean = false, metered: Boolean = false) =
+            PreviewWarmup.allowed(stable, left, buffer, 1f, loading, busy) { !metered }
         assertTrue(allowed())
-        assertFalse(allowed(stable = 2000))
-        assertFalse(allowed(left = 63000))
-        assertFalse(allowed(speed = 2f, buffer = 28000))
-        assertTrue(allowed(left = 30000, needsNext = false))
-        assertFalse(allowed(left = 8000, needsNext = false))
-        assertFalse(allowed(buffer = 10000))
-        assertFalse(allowed(loading = true))
+        assertFalse(allowed(stable = 999))
+        assertFalse(allowed(left = 4999))
+        assertFalse(allowed(buffer = 7999))
         assertFalse(allowed(busy = true))
+        assertTrue(allowed(buffer = 15000, busy = true))
         assertFalse(allowed(metered = true))
     }
 
-    @Test fun ongoingLoadingAllowsImagesOnlyWithEnoughPlaybackTime() {
-        fun allowed(buffer: Long, busy: Boolean = false, needsNext: Boolean = false) =
-            PreviewWarmup.allowed(4000, 100000, buffer, 2f, true, busy, needsNext) { true }
-        assertFalse(allowed(59999))
-        assertTrue(allowed(60000))
-        assertFalse(allowed(60000, busy = true))
-        assertFalse(allowed(60000, needsNext = true))
-    }
-
     @Test fun busyPlayerSkipsSystemQueries() {
-        fun allowed(stable: Long = 4000, loading: Boolean = false, busy: Boolean = false) =
-            PreviewWarmup.allowed(stable, 90000, 18000, 1f, loading, busy, true) {
-                error("首播、缓冲或预加载期间不应查询系统能力和网络")
+        fun allowed(stable: Long = 1000, loading: Boolean = false, busy: Boolean = false) =
+            PreviewWarmup.allowed(stable, 90000, 7000, 1f, loading, busy) {
+                error("首播或缓冲不足时不应查询系统能力和网络")
             }
-        assertFalse(allowed(stable = 3400))
+        assertFalse(allowed(stable = 900))
         assertFalse(allowed(loading = true))
         assertFalse(allowed(busy = true))
     }
 
-    @Test fun manualDownloadYieldsToPlaybackAndPrefetch() {
-        assertTrue(PreviewWarmup.canDownload(12000, 1f, false, false))
-        assertFalse(PreviewWarmup.canDownload(11999, 1f, false, false))
-        assertFalse(PreviewWarmup.canDownload(23000, 2f, false, false))
-        assertFalse(PreviewWarmup.canDownload(29999, 1f, true, false))
-        assertTrue(PreviewWarmup.canDownload(30000, 1f, true, false))
-        assertFalse(PreviewWarmup.canDownload(30000, 1f, false, true))
+    @Test fun downloadBudgetAccountsForSpeedAndNextEpisode() {
+        assertTrue(PreviewWarmup.canDownload(4000, 1f, false, false))
+        assertFalse(PreviewWarmup.canDownload(3999, 1f, false, false))
+        assertFalse(PreviewWarmup.canDownload(15999, 2f, true, false))
+        assertTrue(PreviewWarmup.canDownload(16000, 2f, true, false))
+        assertFalse(PreviewWarmup.canDownload(29999, 2f, false, true))
+        assertTrue(PreviewWarmup.canDownload(30000, 2f, true, true))
+    }
+
+    @Test @Config(sdk = [29])
+    fun failedRequestsBackOffButManualSeekCanRecover() {
+        val root = FrameLayout(RuntimeEnvironment.getApplication())
+        val board = previewBoard()
+        var tries = 0
+        val view = SeekPreview(root.context, { it.run() }) { _, _ ->
+            if (++tries <= 3) null else Bitmap.createBitmap(680, 1200, Bitmap.Config.ARGB_8888)
+        }
+        fun seek() = view.show(root, root, board, 0, 100000, "", true)
+        seek()
+        ShadowLooper.idleMainLooper()
+        seek()
+        assertEquals(1, tries)
+        for (delay in listOf(2000L, 6000L)) {
+            ShadowLooper.idleMainLooper(delay - 1, TimeUnit.MILLISECONDS)
+            assertFalse(view.canWarm(board, 0))
+            ShadowLooper.idleMainLooper(1, TimeUnit.MILLISECONDS)
+            view.warm(board, 0)
+            ShadowLooper.idleMainLooper()
+        }
+        assertEquals(3, tries)
+        ShadowLooper.idleMainLooper(10000, TimeUnit.MILLISECONDS)
+        assertFalse(view.canWarm(board, 0))
+        seek()
+        ShadowLooper.idleMainLooper()
+        assertEquals(View.VISIBLE, view.visibility)
+        view.release()
+    }
+
+    @Test @Config(sdk = [29])
+    fun releaseDuringDownloadKeepsImageForNextSeekWithoutPoppingUp() {
+        val root = FrameLayout(RuntimeEnvironment.getApplication())
+        val board = previewBoard()
+        val tasks = mutableListOf<Runnable>()
+        val view = SeekPreview(root.context, { tasks.add(it) }) { _, _ ->
+            Bitmap.createBitmap(680, 1200, Bitmap.Config.ARGB_8888)
+        }
+        view.show(root, root, board, 0, 100000, "", true)
+        view.show(root, root, board, 10000, 100000, "", false)
+        view.hide()
+        tasks.single().run()
+        ShadowLooper.idleMainLooper()
+        assertEquals(View.GONE, view.visibility)
+        view.show(root, root, board, 20000, 100000, "", false)
+        assertEquals(View.VISIBLE, view.visibility)
+        assertEquals(1, tasks.size)
+        view.release()
     }
 
     @Test fun memoryLimitsSurviveRetriesAndResetOnEpisodeChange() {
@@ -257,7 +294,7 @@ class SeekPreviewTest {
         assertEquals(2, tasks.size)
         tasks.forEach { it.run() }
         ShadowLooper.idleMainLooper()
-        view.show(root, root, board, 12000, 100000, "", false, tap = true)
+        view.show(root, root, board, 12000, 100000, "", false)
         assertEquals(View.VISIBLE, view.visibility)
         assertEquals(1, decoded)
         assertFalse(view.canWarm(board, 0))
@@ -283,7 +320,6 @@ class SeekPreviewTest {
         tasks.first().run()
         ShadowLooper.idleMainLooper()
         assertEquals(0, decoded)
-        assertFalse(view.failed)
         tasks.last().run()
         ShadowLooper.idleMainLooper()
         assertEquals(1, decoded)
@@ -313,7 +349,7 @@ class SeekPreviewTest {
         assertEquals(3, tasks.size)
         tasks.drop(1).forEach { it.run() }
         ShadowLooper.idleMainLooper()
-        fun tap(ms: Long) = view.show(root, root, board, ms, 145000, "", false, tap = true)
+        fun tap(ms: Long) = view.show(root, root, board, ms, 145000, "", false)
         tap(110000)
         assertEquals(View.VISIBLE, view.visibility)
         assertFalse(view.canWarm(board, 0))
@@ -335,7 +371,7 @@ class SeekPreviewTest {
             Bitmap.createBitmap(680, 1200, Bitmap.Config.ARGB_8888)
         }
         fun tap(ms: Long, download: Boolean) =
-            view.show(root, root, board, ms, 145000, "", download, tap = true)
+            view.show(root, root, board, ms, 145000, "", download)
         tap(5000, false)
         assertTrue(tasks.isEmpty())
         tap(5000, true)
@@ -369,7 +405,7 @@ class SeekPreviewTest {
         assertNull(view.parent)
         assertTrue(tasks.isEmpty())
         view.warm(board, 0)
-        view.show(root, root, board, 12000, 145000, "", allowDownload = false, tap = true)
+        view.show(root, root, board, 12000, 145000, "", allowDownload = false)
         assertEquals(View.GONE, view.visibility)
         assertEquals(1, tasks.size)
         show(0)
@@ -380,7 +416,7 @@ class SeekPreviewTest {
         view.hide()
         show(102000, false)
         assertEquals(View.GONE, view.visibility)
-        view.show(root, root, board, 35000, 145000, "", allowDownload = false, tap = true)
+        view.show(root, root, board, 35000, 145000, "", allowDownload = false)
         assertEquals(1, tasks.size)
         assertEquals(View.VISIBLE, view.visibility)
         show(102000)
@@ -389,7 +425,6 @@ class SeekPreviewTest {
         view.cancelDownload()
         ShadowLooper.idleMainLooper()
         assertEquals(View.GONE, view.visibility)
-        assertFalse(view.failed)
         show(102000)
         tasks.last().run()
         view.release()
@@ -397,14 +432,5 @@ class SeekPreviewTest {
         assertNull(view.parent)
         assertEquals(View.GONE, view.visibility)
         assertEquals(3, tasks.size)
-        val unavailable = SeekPreview(root.context, { it.run() }) { _, _ -> null }
-        unavailable.warm(board, 0)
-        ShadowLooper.idleMainLooper()
-        assertFalse(unavailable.failed)
-        assertNull(unavailable.parent)
-        unavailable.show(root, root, board, 0, 145000, "", true)
-        ShadowLooper.idleMainLooper()
-        assertTrue(unavailable.failed)
-        assertEquals(View.GONE, unavailable.visibility)
     }
 }

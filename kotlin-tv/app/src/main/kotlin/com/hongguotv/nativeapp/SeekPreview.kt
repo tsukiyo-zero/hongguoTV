@@ -146,19 +146,22 @@ internal class PreviewMemory {
 }
 
 internal object PreviewWarmup {
-    // 持续下载正片时，预留足够的实际播放时间才允许取图。
-    fun canDownload(bufferedMs: Long, speed: Float, loading: Boolean, prefetching: Boolean): Boolean =
-        !prefetching && speed > 0 && bufferedMs / speed >= (if (loading) 30_000 else 12_000)
+    // 按实际可播放时长判断，下一集正在预加载时给正片留更多余量。
+    fun canDownload(bufferedMs: Long, speed: Float, loading: Boolean, prefetching: Boolean): Boolean {
+        val minimum = when {
+            prefetching -> 15_000
+            loading -> 8_000
+            else -> 4_000
+        }
+        return speed > 0 && bufferedMs / speed >= minimum
+    }
 
-    // 先检查播放器状态，首播、缓冲不足和预加载期间不额外查询系统能力及网络。
     inline fun allowed(
         stableMs: Long, remainingMs: Long, bufferedMs: Long, speed: Float,
-        loading: Boolean, prefetching: Boolean, needsNext: Boolean, canFetch: () -> Boolean,
+        loading: Boolean, prefetching: Boolean, canFetch: () -> Boolean,
     ): Boolean =
-        stableMs >= 3500 && canDownload(bufferedMs, speed, loading, prefetching) &&
-            remainingMs / speed >= 15000 &&
-            (!needsNext || remainingMs / speed > com.hongguotv.core.PrefetchPolicy.DEFAULT_WINDOW_MS + 5000) &&
-            canFetch()
+        stableMs >= 1000 && canDownload(bufferedMs, speed, loading, prefetching) &&
+            remainingMs / speed >= 5000 && canFetch()
 }
 
 /** 只缓存当前一张缩小的拼图。移动时只改变绘制区域，不逐帧裁剪或创建位图。 */
@@ -176,25 +179,33 @@ internal class SeekPreview @JvmOverloads constructor(
     private var sheet: String? = null
     private var pending: Call? = null
     private var latest: SeekStoryboard.Frame? = null
-    private var tapTarget = false
     private var label = ""
     private var fraction = 0f
-    var failed = false
-        private set
+    // 只累计真正失败的请求，跨区间、切集或缓冲取消不消耗重试机会。
+    private data class Failure(val count: Int, val at: Long)
+    private val failures = mutableMapOf<String, Failure>()
 
-    // 每张拼图独立限制自动请求次数，避免反复跨区间时不断下载。
-    private val warmAttempts = mutableMapOf<String, Int>()
+    private fun canRetry(url: String, automatic: Boolean): Boolean {
+        val failure = failures[url] ?: return true
+        if (automatic && failure.count >= 3) return false
+        val delay = when {
+            failure.count >= 3 -> 6000L
+            !automatic -> 1000L
+            failure.count == 1 -> 2000L
+            else -> 6000L
+        }
+        return android.os.SystemClock.elapsedRealtime() - failure.at >= delay
+    }
 
     fun canWarm(board: SeekStoryboard, position: Long): Boolean {
-        if (failed || pending != null || latest != null || Build.VERSION.SDK_INT < 29) return false
+        if (pending != null || latest != null || Build.VERSION.SDK_INT < 29) return false
         val url = board.frame(position).url
-        return sheet != url && (warmAttempts[url] ?: 0) < 2
+        return sheet != url && canRetry(url, automatic = true)
     }
 
     fun warm(board: SeekStoryboard, position: Long) {
         if (!canWarm(board, position)) return
         val frame = board.frame(position)
-        warmAttempts[frame.url] = (warmAttempts[frame.url] ?: 0) + 1
         request(board, frame)
     }
 
@@ -207,20 +218,16 @@ internal class SeekPreview @JvmOverloads constructor(
 
     fun show(
         root: FrameLayout, hud: View, board: SeekStoryboard, position: Long, duration: Long,
-        time: String, allowDownload: Boolean, tap: Boolean = false,
+        time: String, allowDownload: Boolean,
     ) {
-        if (failed || Build.VERSION.SDK_INT < 29) return
+        if (Build.VERSION.SDK_INT < 29) return
         val frame = board.frame(position)
         // 播放器忙时仍可读缓存。跨拼图只隐藏旧图，退回原区间还能复用。
-        if (!allowDownload) {
-            if (!tap) cancelDownload()
-            if (sheet != frame.url || (bitmap == null && !(tap && pending != null))) {
-                latest = null
-                visibility = GONE
-                return
-            }
+        if (sheet != frame.url && (!allowDownload || !canRetry(frame.url, automatic = false))) {
+            latest = null
+            visibility = GONE
+            return
         }
-        tapTarget = tap
         latest = frame
         label = time
         fraction = position.toFloat() / duration
@@ -261,10 +268,12 @@ internal class SeekPreview @JvmOverloads constructor(
                 pending = null
                 bitmap = image
                 if (image == null) {
-                    // 后台预取或短按失败不禁用本集的长按预览。
                     sheet = null
-                    failed = latest != null && !tapTarget
+                    latest = null
+                    failures[frame.url] = Failure((failures[frame.url]?.count ?: 0) + 1,
+                        android.os.SystemClock.elapsedRealtime())
                 } else {
+                    failures.remove(frame.url)
                     if (BuildConfig.DEBUG && latest == null) android.util.Log.d("HongguoTV", "Seek preview warmed")
                     latest?.let { display(board, it) }
                 }
@@ -301,8 +310,7 @@ internal class SeekPreview @JvmOverloads constructor(
         if (latest == null) return
         latest = null
         visibility = GONE
-        // 短按提示到期后允许同一请求填充缓存，迟到的结果不能重新弹出。
-        if (pending != null && !tapTarget) clear()
+        // 松键后允许在途请求填充缓存，迟到的结果不能重新弹出。
     }
 
     private fun clear() {
