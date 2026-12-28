@@ -475,10 +475,6 @@ class MainActivity : Activity() {
     private val seekRunnable = Runnable {
         val position = pendingSeek ?: return@Runnable
         pendingSeek = null
-        if (preview?.visibility == View.VISIBLE) {
-            awaitingTapFrame = true
-            main.postDelayed(hideTapImage, 1000)
-        }
         player?.let { userSeek(it, relayPlayerPosition(relayBaseOffsetMs, position)) }
     }
 
@@ -488,12 +484,16 @@ class MainActivity : Activity() {
     private val seekGesture = SeekGesture(main, ::previewPosition, ::finishPreview) {
         player?.let { relayEpisodePosition(relayBaseOffsetMs, it.currentPosition) }
     }
-    private val hideTapImage = Runnable { awaitingTapFrame = false; preview?.hide() }
-    private var awaitingTapFrame = false
+    private var tapImageActive = false
+    private val hideTapImage = Runnable { clearTapImage() }
+    private val checkSeekBuffer = Runnable {
+        if (player?.playbackState == Player.STATE_BUFFERING) preview?.cancelDownload()
+    }
 
     private fun clearTapImage() {
-        awaitingTapFrame = false
+        tapImageActive = false
         main.removeCallbacks(hideTapImage)
+        main.removeCallbacks(checkSeekBuffer)
         preview?.hide()
     }
 
@@ -528,20 +528,22 @@ class MainActivity : Activity() {
         showHud()
         if (!previewMemory.allowImages || relaySessionId != null) return
         val board = video?.storyboard ?: return
-        if (!held) {
-            // 短按只读已解码的拼图，不发请求，也不打断正在进行的预取。
-            preview?.show(root, hud, board, position, p.duration.coerceAtLeast(1),
-                formatTime(position), allowDownload = false, cacheOnly = true)
-            return
-        }
-        if (!previewSupported || preview?.failed == true) return
+        if (preview == null && !previewSupported) return
+        if (preview?.failed == true) return
         val allowDownload = foreground && !waitingForFirstFrame && p.playbackState == Player.STATE_READY &&
             PreviewWarmup.canDownload(
                 p.bufferedPosition - p.currentPosition, p.playbackParameters.speed, p.isLoading, prefetch.running,
             )
         if (!allowDownload && preview == null) return
         val overlay = preview ?: SeekPreview(this).also { preview = it }
-        overlay.show(root, hud, board, position, p.duration.coerceAtLeast(1), formatTime(position), allowDownload)
+        overlay.show(root, hud, board, position, p.duration.coerceAtLeast(1), formatTime(position),
+            allowDownload, tap = !held)
+        if (!held) {
+            // 定位不等图片。保留短暂的显示窗口，避免命中缓冲时首帧立即清掉缩略图。
+            tapImageActive = true
+            main.removeCallbacks(hideTapImage)
+            main.postDelayed(hideTapImage, 1000)
+        }
     }
 
     private fun finishPreview(position: Long?, tap: Boolean) {
@@ -593,7 +595,7 @@ class MainActivity : Activity() {
         if (switchingSeason) cancelNextSeason()
         main.removeCallbacks(seekRunnable)
         main.removeCallbacks(hideTapImage)
-        awaitingTapFrame = false
+        tapImageActive = false
         holdSpeed.cancel()
         val accumulating = pendingSeek != null
         val base = pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
@@ -3762,7 +3764,12 @@ class MainActivity : Activity() {
             override fun onPlaybackStateChanged(state: Int) {
                 if (!active()) return
                 if (state != Player.STATE_BUFFERING) seekIndicator.reset()
-                if (state == Player.STATE_BUFFERING) preview?.cancelDownload()
+                main.removeCallbacks(checkSeekBuffer)
+                if (state == Player.STATE_BUFFERING) {
+                    // 已缓冲区内的定位也会短暂进入缓冲状态，持续等待时再让出取图请求。
+                    if (tapImageActive && !prefetch.running) main.postDelayed(checkSeekBuffer, 250)
+                    else preview?.cancelDownload()
+                }
                 if (state == Player.STATE_READY) {
                     if (!p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
                         playerFailure(
@@ -3791,7 +3798,6 @@ class MainActivity : Activity() {
             }
 
             override fun onRenderedFirstFrame() {
-                if (active() && awaitingTapFrame) clearTapImage()
                 if (active() && firstFrame) {
                     firstFrame = false
                     playbackFirstFrame()
@@ -3812,7 +3818,7 @@ class MainActivity : Activity() {
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (active()) {
-                    if (!playing && p.playbackState != Player.STATE_READY) preview?.cancelDownload()
+                    if (!playing && p.playbackState != Player.STATE_READY && p.playbackState != Player.STATE_BUFFERING) preview?.cancelDownload()
                     if (hud.visibility == View.VISIBLE) showHud()
                     syncMediaSession()
                 }
@@ -5864,6 +5870,7 @@ class MainActivity : Activity() {
     }
 
     private fun hidePlaybackOverlay() {
+        if (tapImageActive) clearTapImage()
         seekGesture.cancel()
         main.removeCallbacks(hideHud)
         if (waitingForFirstFrame && !playError && !hideAutoplayOverlay) {
@@ -6187,6 +6194,7 @@ class MainActivity : Activity() {
     }
 
     private fun showPanel() {
+        if (tapImageActive) clearTapImage()
         closeFinale()
         seasonBanner?.visibility = View.GONE
         if (playError) return
@@ -6369,6 +6377,7 @@ class MainActivity : Activity() {
     }
 
     private fun showEpisodePanel(anchor: View) {
+        if (tapImageActive) clearTapImage()
         if (switchingSeason) cancelNextSeason()
         val data = detail ?: return
         if (episodePanel != null) return

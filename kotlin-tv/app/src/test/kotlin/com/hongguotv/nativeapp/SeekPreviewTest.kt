@@ -221,7 +221,7 @@ class SeekPreviewTest {
         assertEquals(2, tasks.size)
         tasks.forEach { it.run() }
         ShadowLooper.idleMainLooper()
-        view.show(root, root, board, 12000, 100000, "", false, cacheOnly = true)
+        view.show(root, root, board, 12000, 100000, "", false, tap = true)
         assertEquals(View.VISIBLE, view.visibility)
         assertEquals(1, decoded)
         assertFalse(view.canWarm(board, 0))
@@ -277,7 +277,7 @@ class SeekPreviewTest {
         assertEquals(3, tasks.size)
         tasks.drop(1).forEach { it.run() }
         ShadowLooper.idleMainLooper()
-        fun tap(ms: Long) = view.show(root, root, board, ms, 145000, "", false, cacheOnly = true)
+        fun tap(ms: Long) = view.show(root, root, board, ms, 145000, "", false, tap = true)
         tap(110000)
         assertEquals(View.VISIBLE, view.visibility)
         assertFalse(view.canWarm(board, 0))
@@ -285,6 +285,36 @@ class SeekPreviewTest {
         tap(50000)
         assertEquals(View.GONE, view.visibility)
         assertEquals(3, tasks.size)
+        view.release()
+    }
+
+    @Test @Config(sdk = [29])
+    fun lateTapOnlyFillsCacheAndCannotShowAnOldTarget() {
+        val root = FrameLayout(RuntimeEnvironment.getApplication())
+        val tasks = mutableListOf<Runnable>()
+        val board = requireNotNull(SeekStoryboard.parse(JSONObject("""{"big_thumbs":[{
+            "img_x_size":136,"img_y_size":240,"img_x_len":10,"img_y_len":10,"interval":1,
+            "img_num":145,"img_urls":["https://a.douyinpic.com/1","https://a.douyinpic.com/2"]}]}""")))
+        val view = SeekPreview(root.context, { tasks.add(it) }) { _, _ ->
+            Bitmap.createBitmap(680, 1200, Bitmap.Config.ARGB_8888)
+        }
+        fun tap(ms: Long, download: Boolean) =
+            view.show(root, root, board, ms, 145000, "", download, tap = true)
+        tap(5000, false)
+        assertTrue(tasks.isEmpty())
+        tap(5000, true)
+        view.hide()
+        tasks.single().run()
+        ShadowLooper.idleMainLooper()
+        assertEquals(View.GONE, view.visibility)
+        tap(10000, false)
+        assertEquals(View.VISIBLE, view.visibility)
+        tap(110000, true)
+        tap(10000, false)
+        tasks.last().run()
+        ShadowLooper.idleMainLooper()
+        assertEquals(View.GONE, view.visibility)
+        assertEquals(2, tasks.size)
         view.release()
     }
 
@@ -303,8 +333,9 @@ class SeekPreviewTest {
         assertNull(view.parent)
         assertTrue(tasks.isEmpty())
         view.warm(board, 0)
-        view.show(root, root, board, 12000, 145000, "", allowDownload = false, cacheOnly = true)
-        assertNull(view.parent)
+        view.show(root, root, board, 12000, 145000, "", allowDownload = false, tap = true)
+        assertEquals(View.GONE, view.visibility)
+        assertEquals(1, tasks.size)
         show(0)
         show(25000)
         tasks.single().run()
@@ -313,7 +344,7 @@ class SeekPreviewTest {
         view.hide()
         show(102000, false)
         assertEquals(View.GONE, view.visibility)
-        view.show(root, root, board, 35000, 145000, "", allowDownload = false, cacheOnly = true)
+        view.show(root, root, board, 35000, 145000, "", allowDownload = false, tap = true)
         assertEquals(1, tasks.size)
         assertEquals(View.VISIBLE, view.visibility)
         show(102000)
