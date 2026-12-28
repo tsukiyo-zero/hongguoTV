@@ -12,7 +12,11 @@ import okhttp3.Request
 import okhttp3.Response
 
 /** One playback stream. No listening socket or local HTTP service. */
-class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo) : Closeable {
+class RemoteVideo @JvmOverloads constructor(
+    private val http: OkHttpClient,
+    val info: StreamInfo,
+    val storyboard: SeekStoryboard? = null,
+) : Closeable {
     @Volatile private var closed = false
     private val calls = mutableSetOf<Call>()
 

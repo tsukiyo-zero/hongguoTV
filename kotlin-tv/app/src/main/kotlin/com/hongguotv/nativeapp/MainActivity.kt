@@ -394,6 +394,25 @@ class MainActivity : Activity() {
     private var pausedForLifecycle = false
     private lateinit var hud: LinearLayout
     private lateinit var playbackText: TextView
+    private class PlaybackBar(context: android.content.Context) :
+        ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal) {
+        private val marker = android.graphics.Paint().apply { color = Color.WHITE }
+        var target: Int? = null
+            set(value) {
+                if (field == value) return
+                field = value
+                invalidate()
+            }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            super.onDraw(canvas)
+            val value = target ?: return
+            val size = (5 * resources.displayMetrics.density).coerceAtMost(width.toFloat())
+            val left = (value.toFloat() / max * width - size / 2).coerceIn(0f, width - size)
+            canvas.drawRect(left, 0f, left + size, height.toFloat(), marker)
+        }
+    }
+
     private lateinit var progressBar: ProgressBar
     private lateinit var controls: LinearLayout
     private var panel = false
@@ -426,6 +445,7 @@ class MainActivity : Activity() {
                     if (hud.visibility == View.VISIBLE) updatePlaybackText()
                     maybePrefetch()
                     maybePrepareSeason()
+                    maybeWarmPreview()
                     updateSeasonBanner()
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (player?.isPlaying == true && now - lastSaved > 5000) {
@@ -440,9 +460,146 @@ class MainActivity : Activity() {
         if (screen == "player" && player?.isPlaying == true && !playError && !waitingForFirstFrame && root.hasWindowFocus())
             hidePlaybackOverlay()
     }
+    private val seekIndicator = SeekBufferIndicator(main) { hidden ->
+        playerView?.setShowBuffering(if (hidden) PlayerView.SHOW_BUFFERING_NEVER else PlayerView.SHOW_BUFFERING_ALWAYS)
+    }
+
+    private fun userSeek(p: ExoPlayer, position: Long) {
+        if (p.playbackState == Player.STATE_READY && !waitingForFirstFrame && playerView != null) {
+            seekIndicator.begin()
+        }
+        p.seekTo(position)
+        if (p.playbackState != Player.STATE_BUFFERING) seekIndicator.reset()
+    }
+
     private val seekRunnable = Runnable {
-        pendingSeek?.let { player?.seekTo(relayPlayerPosition(relayBaseOffsetMs, it)) }
+        val position = pendingSeek ?: return@Runnable
         pendingSeek = null
+        if (preview?.visibility == View.VISIBLE) {
+            awaitingTapFrame = true
+            main.postDelayed(hideTapImage, 1000)
+        }
+        player?.let { userSeek(it, relayPlayerPosition(relayBaseOffsetMs, position)) }
+    }
+
+    private val previewSupported by lazy { SeekPreview.supported(this) }
+    private val previewMemory = PreviewMemory()
+    private var preview: SeekPreview? = null
+    private val seekGesture = SeekGesture(main, ::previewPosition, ::finishPreview) {
+        player?.let { relayEpisodePosition(relayBaseOffsetMs, it.currentPosition) }
+    }
+    private val hideTapImage = Runnable { awaitingTapFrame = false; preview?.hide() }
+    private var awaitingTapFrame = false
+
+    private fun clearTapImage() {
+        awaitingTapFrame = false
+        main.removeCallbacks(hideTapImage)
+        preview?.hide()
+    }
+
+    private fun maybeWarmPreview() {
+        val board = video?.storyboard ?: return
+        val p = player ?: return
+        val data = detail ?: return
+        if (!previewMemory.allowWarmup || !foreground ||
+            p.playbackState != Player.STATE_READY || waitingForFirstFrame ||
+            !playbackReady || playError || sleepStopped || relaySessionId != null || readySince == 0L ||
+            seekGesture.target != null || pendingSeek != null
+        ) return
+        val position = p.currentPosition
+        if (preview?.canWarm(board, position) == false) return
+        val needsNext = library.autoNext && sleepTimer.episodesLeft != 1 &&
+            episodeIndex < data.episodes.lastIndex && queuedNext == null && queuedRelay == null &&
+            prefetchSchedule.directAttempts == 0
+        val canWarm = PreviewWarmup.allowed(
+            android.os.SystemClock.elapsedRealtime() - readySince, p.duration - position,
+            p.bufferedPosition - position, p.playbackParameters.speed, p.isLoading,
+            prefetch.running, needsNext,
+        ) { previewSupported && !connectivity.isActiveNetworkMetered && networkAvailable() }
+        if (!canWarm) return
+        // 指定播放位置所在拼图，续播到后半段时无需再下载第一张。
+        (preview ?: SeekPreview(this).also { preview = it }).warm(board, position)
+    }
+
+    private fun previewPosition(position: Long, held: Boolean) {
+        val p = player ?: return
+        seekFeedback = SeekSteps.feedback(position - relayEpisodePosition(relayBaseOffsetMs, p.currentPosition))
+        seekFeedbackUntil = android.os.SystemClock.uptimeMillis() + 1000
+        showHud()
+        if (!previewMemory.allowImages || relaySessionId != null) return
+        val board = video?.storyboard ?: return
+        if (!held) {
+            // 短按只读已解码的拼图，不发请求，也不打断正在进行的预取。
+            preview?.show(root, hud, board, position, p.duration.coerceAtLeast(1),
+                formatTime(position), allowDownload = false, cacheOnly = true)
+            return
+        }
+        if (!previewSupported || preview?.failed == true) return
+        val allowDownload = foreground && !waitingForFirstFrame && p.playbackState == Player.STATE_READY &&
+            PreviewWarmup.canDownload(
+                p.bufferedPosition - p.currentPosition, p.playbackParameters.speed, p.isLoading, prefetch.running,
+            )
+        if (!allowDownload && preview == null) return
+        val overlay = preview ?: SeekPreview(this).also { preview = it }
+        overlay.show(root, hud, board, position, p.duration.coerceAtLeast(1), formatTime(position), allowDownload)
+    }
+
+    private fun finishPreview(position: Long?, tap: Boolean) {
+        if (!tap) {
+            clearTapImage()
+            if (screen == "player" && ::hud.isInitialized && hud.visibility == View.VISIBLE) scheduleHudHide()
+        }
+        if (position == null) {
+            seekFeedbackUntil = 0
+            if (screen == "player" && ::hud.isInitialized) updatePlaybackText()
+            return
+        }
+        pendingSeek = position
+        if (tap) {
+            main.postDelayed(seekRunnable, 200)
+        } else seekRunnable.run()
+        updatePlaybackText()
+    }
+
+    private fun cancelPendingTap() {
+        main.removeCallbacks(seekRunnable)
+        pendingSeek = null
+        clearTapImage()
+    }
+
+    private fun releasePreview() {
+        seekIndicator.reset()
+        seekGesture.cancel()
+        main.removeCallbacks(hideHud)
+        cancelPendingTap()
+        releasePreviewImages()
+    }
+
+    private fun releasePreviewImages() {
+        preview?.release()
+        preview = null
+    }
+
+    private fun previewKey(event: KeyEvent): Boolean {
+        if (seekGesture.dispatch(event)) return true
+        if (event.action != KeyEvent.ACTION_DOWN || panel || playError) return false
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && pendingSeek != null) cancelPendingTap()
+        if (event.keyCode != KeyEvent.KEYCODE_DPAD_LEFT && event.keyCode != KeyEvent.KEYCODE_DPAD_RIGHT)
+            return false
+        // 首帧前不定位。没有对应按下事件的连发也不能落入旧的加速快进路径。
+        if (event.repeatCount != 0 || !playbackReady || waitingForFirstFrame) return true
+        val p = player ?: return true
+        if (p.duration <= 0) return true
+        if (switchingSeason) cancelNextSeason()
+        main.removeCallbacks(seekRunnable)
+        main.removeCallbacks(hideTapImage)
+        awaitingTapFrame = false
+        holdSpeed.cancel()
+        val accumulating = pendingSeek != null
+        val base = pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
+        pendingSeek = null
+        seekGesture.begin(event, base, relayEpisodePosition(relayBaseOffsetMs, p.duration), seekSeconds, relayBaseOffsetMs, accumulating)
+        return true
     }
 
     private fun dp(value: Number) = (value.toFloat() * resources.displayMetrics.density).toInt()
@@ -3258,7 +3415,9 @@ class MainActivity : Activity() {
             screen == "player" && player != null && playerView != null && (!playError || recovering)
         holdSpeed.cancel()
         val selectedIndex = index.coerceIn(0, data.episodes.lastIndex)
+        releasePreview()
         val selectedEpisodeId = data.episodes[selectedIndex]
+        previewMemory.select(selectedEpisodeId)
         val maxQuality = library.maxQuality
         val preparedRelay =
             if (position == 0L && !recovering) {
@@ -3449,9 +3608,10 @@ class MainActivity : Activity() {
             playbackText = text("", 15f, muted).apply { setPadding(0, dp(10), 0, dp(9)) }
             hud.addView(playbackText)
             progressBar =
-                ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                PlaybackBar(this).apply {
                     max = 1000
                     progressTintList = android.content.res.ColorStateList.valueOf(accent)
+                    secondaryProgressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(177, 187, 199))
                     progressBackgroundTintList = android.content.res.ColorStateList.valueOf(surface)
                 }
             hud.addView(progressBar, lp(-1, dp(4)))
@@ -3478,6 +3638,8 @@ class MainActivity : Activity() {
         playbackText.text = preparingPlaybackText(recoveryDisplayActive, lastPlaybackFailure, false) +
             (if (recoveryDisplayActive) diagnosticSuffix() else "")
         progressBar.progress = 0
+        progressBar.secondaryProgress = 0
+        (progressBar as? PlaybackBar)?.target = null
         progressBar.visibility = View.VISIBLE
         main.removeCallbacks(hideHud)
         hud.visibility = if (hideAutoplayOverlay) View.GONE else View.VISIBLE
@@ -3599,6 +3761,8 @@ class MainActivity : Activity() {
 
             override fun onPlaybackStateChanged(state: Int) {
                 if (!active()) return
+                if (state != Player.STATE_BUFFERING) seekIndicator.reset()
+                if (state == Player.STATE_BUFFERING) preview?.cancelDownload()
                 if (state == Player.STATE_READY) {
                     if (!p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
                         playerFailure(
@@ -3627,6 +3791,7 @@ class MainActivity : Activity() {
             }
 
             override fun onRenderedFirstFrame() {
+                if (active() && awaitingTapFrame) clearTapImage()
                 if (active() && firstFrame) {
                     firstFrame = false
                     playbackFirstFrame()
@@ -3637,8 +3802,17 @@ class MainActivity : Activity() {
                 }
             }
 
+            override fun onIsLoadingChanged(isLoading: Boolean) {
+                if (!isLoading || !active()) return
+                if (!PreviewWarmup.canDownload(
+                        p.bufferedPosition - p.currentPosition, p.playbackParameters.speed, true, prefetch.running,
+                    )
+                ) preview?.cancelDownload()
+            }
+
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (active()) {
+                    if (!playing && p.playbackState != Player.STATE_READY) preview?.cancelDownload()
                     if (hud.visibility == View.VISIBLE) showHud()
                     syncMediaSession()
                 }
@@ -3708,6 +3882,7 @@ class MainActivity : Activity() {
     }
 
     private fun cancelPrefetch() {
+        preview?.cancelDownload()
         cancelPrefetchState(keepPrepared = false)
     }
 
@@ -3975,6 +4150,9 @@ class MainActivity : Activity() {
 
     /** 保留各播放来源的资源交接顺序，只统一下一集的界面和恢复状态。 */
     private fun resetQueuedPlayback(title: String, completed: Boolean) {
+        releasePreview()
+        detail?.episodes?.getOrNull(episodeIndex)?.let(previewMemory::select)
+        main.removeCallbacks(seekRunnable)
         holdSpeed.cancel()
         relayCurrentCompleted = false
         readySince = android.os.SystemClock.elapsedRealtime()
@@ -3982,6 +4160,9 @@ class MainActivity : Activity() {
         relayFreshRecoveryUsed = false
         cancelRecovery()
         recovery.reset()
+        progressBar.progress = 0
+        progressBar.secondaryProgress = 0
+        (progressBar as? PlaybackBar)?.target = null
         playbackTitle.text = "${title}  ·  第 ${episodeIndex+1} 集"
         controls.removeAllViews()
         controls.visibility = View.GONE
@@ -5018,6 +5199,7 @@ class MainActivity : Activity() {
 
             override fun onPlaybackStateChanged(state: Int) {
                 if (!active()) return
+                if (state != Player.STATE_BUFFERING) seekIndicator.reset()
                 anchorRelayStartIfNeeded()
                 if (state == Player.STATE_READY) {
                     playbackReady = true
@@ -5532,6 +5714,7 @@ class MainActivity : Activity() {
     }
 
     private fun playerFailure(problem: Throwable) {
+        releasePreview()
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
         flushPendingRelayStop()
@@ -5681,6 +5864,7 @@ class MainActivity : Activity() {
     }
 
     private fun hidePlaybackOverlay() {
+        seekGesture.cancel()
         main.removeCallbacks(hideHud)
         if (waitingForFirstFrame && !playError && !hideAutoplayOverlay) {
             hud.visibility = View.VISIBLE
@@ -5746,8 +5930,13 @@ class MainActivity : Activity() {
         hud.visibility = View.VISIBLE
         updateClock()
         updatePlaybackText()
+        scheduleHudHide()
+    }
+
+    private fun scheduleHudHide() {
         main.removeCallbacks(hideHud)
-        if (player?.isPlaying == true) main.postDelayed(hideHud, if (panel) 8000 else 4500)
+        // 到达片头或片尾后目标不再变化，松键或取消前保持控制栏可见。
+        if (!seekGesture.held && player?.isPlaying == true) main.postDelayed(hideHud, if (panel) 8000 else 4500)
     }
 
     private fun updatePlaybackText() {
@@ -5774,10 +5963,24 @@ class MainActivity : Activity() {
             return
         }
         val p = player ?: return
-        val duration = relayEpisodePosition(relayBaseOffsetMs, p.duration.coerceAtLeast(0))
-        val position = pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
+        val mediaDuration = p.duration
+        val duration = relayEpisodePosition(relayBaseOffsetMs, mediaDuration.coerceAtLeast(0))
+        val current = p.currentPosition.coerceAtLeast(0L)
+        val actual = relayEpisodePosition(relayBaseOffsetMs, current)
+        val target = seekGesture.target ?: pendingSeek
+        val position = target ?: actual
+        val buffered = p.bufferedPosition.coerceIn(0L, mediaDuration.coerceAtLeast(0L))
+        val ahead = buffered - current
+        val bufferLabel = when {
+            mediaDuration <= 0 || p.playbackState == Player.STATE_ENDED -> ""
+            ahead <= 0 -> "  ·  暂无缓冲"
+            buffered == mediaDuration -> "  ·  已缓冲至片尾"
+            ahead < 1000 -> "  ·  缓冲不足 1 秒"
+            else -> "  ·  已缓冲 ${ahead / 1000} 秒"
+        }
         val state =
             when {
+                seekGesture.held -> "松开定位 · 返回取消"
                 android.os.SystemClock.uptimeMillis() < seekFeedbackUntil -> seekFeedback
                 p.playbackState == Player.STATE_BUFFERING -> "缓冲中"
                 p.playbackState == Player.STATE_ENDED -> when (seasonState) {
@@ -5793,9 +5996,12 @@ class MainActivity : Activity() {
             }
         playbackText.text =
             "$state  ·  ${formatTime(position)} / ${formatTime(duration)}  ·  $quality  ·  ${PlaybackSpeed.label(p.playbackParameters.speed)}" +
-                (if (sleepTimer.active) "  ·  定时 ${sleepTimer.label()}" else "")
-        progressBar.progress =
-            if (duration > 0) (position * 1000 / duration).toInt().coerceIn(0, 1000) else 0
+                (if (sleepTimer.active) "  ·  定时 ${sleepTimer.label()}" else "") + bufferLabel
+        // 拖动时只移动目标标记，避免用虚拟位置覆盖本集实际缓冲区。
+        fun scale(ms: Long) = if (mediaDuration > 0) (ms * 1000 / duration).toInt().coerceIn(0, 1000) else 0
+        progressBar.progress = scale(actual)
+        progressBar.secondaryProgress = scale(relayEpisodePosition(relayBaseOffsetMs, buffered))
+        (progressBar as? PlaybackBar)?.target = target?.let { scale(it) }
     }
 
     private fun requestPlayback(play: Boolean) {
@@ -5835,14 +6041,14 @@ class MainActivity : Activity() {
         )
 
     private fun seekTo(position: Long) {
+        seekGesture.cancel()
         if (switchingSeason) cancelNextSeason()
         val p = player ?: return
         if (!playbackReady || p.duration <= 0) return
-        main.removeCallbacks(seekRunnable)
-        pendingSeek = null
+        cancelPendingTap()
         closeFinale()
         val relative = relayPlayerPosition(relayBaseOffsetMs, position)
-        p.seekTo(relative.coerceIn(0, (p.duration - 500).coerceAtLeast(0)))
+        userSeek(p, relative.coerceIn(0, (p.duration - 500).coerceAtLeast(0)))
         updatePlaybackText()
         syncMediaSession()
         showHud()
@@ -5887,9 +6093,11 @@ class MainActivity : Activity() {
     }
 
     private fun stopForSleep() {
+        seekGesture.cancel()
         holdSpeed.cancel()
         closeFinale()
         cancelNextSeason()
+        cancelPendingTap()
         sleepStopped = true
         requestedAutoplay = false
         retryAutoplay = false
@@ -6481,7 +6689,7 @@ class MainActivity : Activity() {
         episodePanel = null
         oldPanel?.dismiss()
         foreground = wasForeground
-        main.removeCallbacks(hideHud)
+        releasePreview()
         main.removeCallbacks(seekRunnable)
         pendingSeek = null
         relayBaseOffsetMs = 0L
@@ -6601,11 +6809,16 @@ class MainActivity : Activity() {
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
-        if (!hasFocus) holdSpeed.cancel()
+        if (!hasFocus) {
+            holdSpeed.cancel()
+            seekGesture.cancel()
+            if (pendingSeek != null) cancelPendingTap()
+        }
         super.onWindowFocusChanged(hasFocus)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (screen == "player" && previewKey(event)) return true
         if (screen == "player" && holdSpeed.dispatch(event,
                 !panel && !playError && playbackReady && player?.isPlaying == true)) return true
         if (navigation.enter(event, root)) return true
@@ -6698,6 +6911,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        releasePreview()
         holdSpeed.cancel()
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
@@ -6748,7 +6962,15 @@ class MainActivity : Activity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (::artwork.isInitialized) artwork.trimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) cancelPrefetch()
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            // 内存紧张时释放图像，保留正在操作的时间定位和返回取消能力。
+            previewMemory.trim(level)
+            if (BuildConfig.DEBUG && screen == "player") android.util.Log.d(
+                "HongguoTV", "Seek preview trim level=$level warmup=${previewMemory.allowWarmup} images=${previewMemory.allowImages}",
+            )
+            releasePreviewImages()
+            cancelPrefetch()
+        }
     }
 
     // 页面销毁时释放播放器、请求和工作线程，避免资源继续持有旧 Activity。

@@ -1,5 +1,6 @@
 package com.hongguotv.nativeapp
 
+import android.view.KeyEvent
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.media3.common.*
@@ -30,6 +31,23 @@ import org.robolectric.shadows.ShadowLooper
 @LooperMode(LooperMode.Mode.PAUSED)
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackQueueTest {
+    @Test fun backBufferFollowsDeviceBudget() {
+        assertEquals(15_000, EpisodeBuffer.backMs(true, 256))
+        assertEquals(15_000, EpisodeBuffer.backMs(false, 128))
+        assertEquals(60_000, EpisodeBuffer.backMs(false, 256))
+    }
+
+    @Test fun longerBufferPreservesStartupAndSmallHeapBudget() {
+        val mib = 1024 * 1024
+        assertEquals(12 * mib, EpisodeBuffer.targetBytes(true, 256))
+        assertEquals(12 * mib, EpisodeBuffer.targetBytes(false, 128))
+        assertEquals(16 * mib, EpisodeBuffer.targetBytes(false, 256))
+        assertEquals(30_000, EpisodeBuffer.MIN_MS)
+        assertEquals(300_000, EpisodeBuffer.MAX_MS)
+        assertEquals(1000, EpisodeBuffer.START_MS)
+        assertEquals(2000, EpisodeBuffer.RESUME_MS)
+    }
+
     private fun get(target: Any, name: String) =
         target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
 
@@ -63,6 +81,9 @@ class PlaybackQueueTest {
     private class QueuePlayer {
         val items = mutableListOf(MediaItem.Builder().setMediaId("101").build())
         val calls = mutableListOf<String>()
+        var buffered = 0L
+        var currentMs = 0L
+        var duration = 90000L
         var state = Player.STATE_READY
         var index = 0
         val player =
@@ -75,8 +96,9 @@ class PlaybackQueueTest {
                     "getCurrentMediaItem" -> items.getOrNull(index)
                     "getMediaItemCount" -> items.size
                     "getCurrentMediaItemIndex" -> index
-                    "getCurrentPosition" -> 0L
-                    "getDuration" -> 90000L
+                    "getCurrentPosition" -> currentMs
+                    "getDuration" -> duration
+                    "getBufferedPosition" -> buffered
                     "getPlaybackState" -> state
                     "getPlaybackParameters" -> PlaybackParameters(1f)
                     "getPlayWhenReady",
@@ -302,6 +324,122 @@ class PlaybackQueueTest {
             invoke(activity, "restoreFinale", data, snapshot)
             assertEquals("选集", finaleButtons(activity).single { it.hasFocus() }.text)
             assertFalse("play" in fake.calls)
+        }
+
+    @Test fun seekFromFinaleClearsPendingTapAndClosesPanel() = fixture { activity, fake, library, _ ->
+        library.autoNext = false
+        fake.state = Player.STATE_ENDED
+        set(activity, "episodeIndex", 2)
+        blockDuplicateMetadataRequests(activity)
+        invoke(activity, "onEpisodeEnded", get(activity, "detail")!!, fake.player)
+        assertNotNull(get(activity, "finalePanel"))
+        set(activity, "pendingSeek", 80000L)
+        val handler = get(activity, "main") as android.os.Handler
+        handler.postDelayed(get(activity, "seekRunnable") as Runnable, 200)
+        invoke(activity, "seekTo", 30000L)
+        assertNull(get(activity, "finalePanel"))
+        assertNull(get(activity, "pendingSeek"))
+        ShadowLooper.idleMainLooper(300, TimeUnit.MILLISECONDS)
+        assertEquals(1, fake.calls.count { it == "seekTo" })
+    }
+
+    private fun arrow(activity: MainActivity, time: Long, up: Boolean = false, repeat: Int = 0) {
+        val event = KeyEvent(0, time, if (up) KeyEvent.ACTION_UP else KeyEvent.ACTION_DOWN,
+            KeyEvent.KEYCODE_DPAD_RIGHT, repeat)
+        activity.dispatchKeyEvent(event)
+    }
+
+    @Test fun tapsUpdateImmediatelyAndSeekOnceWithoutImages() = fixture { activity, fake, _, _ ->
+        activity.getSharedPreferences("native-playback-v1", 0).edit().putInt("seek-seconds", 5).apply()
+        repeat(4) { i ->
+            arrow(activity, i * 80L)
+            arrow(activity, i * 80L + 10, up = true)
+            assertEquals((i + 1) * 5000L, get(activity, "pendingSeek"))
+            ShadowLooper.idleMainLooper(80, TimeUnit.MILLISECONDS)
+        }
+        assertFalse("seekTo" in fake.calls)
+        ShadowLooper.idleMainLooper(120, TimeUnit.MILLISECONDS)
+        assertEquals(1, fake.calls.count { it == "seekTo" })
+        assertNull(get(activity, "pendingSeek"))
+        assertNull(get(activity, "preview"))
+        arrow(activity, 500)
+        arrow(activity, 550, up = true)
+        invoke(activity, "releasePreview")
+        ShadowLooper.idleMainLooper(300, TimeUnit.MILLISECONDS)
+        assertEquals(1, fake.calls.count { it == "seekTo" })
+    }
+
+    @Test @Config(sdk = [29])
+    fun holdingAtEndKeepsTargetUntilReleaseAndRestartsHudTimer() = fixture { activity, fake, _, _ ->
+        val handler = get(activity, "main") as android.os.Handler
+        val hide = get(activity, "hideHud") as Runnable
+        fake.currentMs = 89000L
+        arrow(activity, 0)
+        repeat(12) {
+            ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS)
+            arrow(activity, (it + 1) * 500L, repeat = it + 1)
+            assertFalse(handler.hasCallbacks(hide))
+        }
+        assertEquals(89500L, (get(activity, "seekGesture") as SeekGesture).target)
+        assertFalse("seekTo" in fake.calls)
+        arrow(activity, 6001, up = true)
+        assertEquals(1, fake.calls.count { it == "seekTo" })
+        assertTrue(handler.hasCallbacks(hide))
+        arrow(activity, 6100)
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS)
+        invoke(activity, "releasePreview")
+        assertFalse(handler.hasCallbacks(hide))
+    }
+
+    @Test fun earlyRepeatsCannotJumpAndNoStoryboardStillDrags() = fixture { activity, fake, _, _ ->
+        set(activity, "waitingForFirstFrame", true)
+        arrow(activity, 0)
+        set(activity, "waitingForFirstFrame", false)
+        repeat(8) { arrow(activity, 100L * it, repeat = it + 1) }
+        arrow(activity, 850, up = true)
+        ShadowLooper.idleMainLooper(900, TimeUnit.MILLISECONDS)
+        assertNull(get(activity, "pendingSeek"))
+        assertFalse("seekTo" in fake.calls)
+        arrow(activity, 1000)
+        ShadowLooper.idleMainLooper(700, TimeUnit.MILLISECONDS)
+        assertEquals(1000L, (get(activity, "seekGesture") as SeekGesture).target)
+        arrow(activity, 1701, up = true)
+        assertEquals(1, fake.calls.count { it == "seekTo" })
+    }
+
+    @Test fun bufferBarTracksCurrentEpisodeOnlyAndResetsOnQueueTransition() =
+        fixture { activity, fake, _, _ ->
+            val bar = android.widget.ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal)
+            bar.max = 1000
+            set(activity, "progressBar", bar)
+            fun refresh(buffered: Long, expected: Int) {
+                fake.buffered = buffered
+                invoke(activity, "updatePlaybackText")
+                assertEquals(expected, bar.secondaryProgress)
+            }
+            set(activity, "pendingSeek", 72000L)
+            refresh(45000, 500)
+            assertEquals(0, bar.progress)
+            val status = get(activity, "playbackText") as TextView
+            assertTrue(status.text.contains("已缓冲 45 秒"))
+            fake.currentMs = 9000
+            refresh(45000, 500)
+            assertEquals(100, bar.progress)
+            assertTrue(status.text.contains("已缓冲 36 秒"))
+            refresh(9000, 100)
+            assertTrue(status.text.contains("暂无缓冲"))
+            refresh(54000, 600)
+            refresh(120000, 1000)
+            set(activity, "relayBaseOffsetMs", 30000L)
+            refresh(30000, 500)
+            fake.duration = C.TIME_UNSET
+            refresh(30000, 0)
+            fake.duration = 90000L
+            refresh(60000, 750)
+            invoke(activity, "resetQueuedPlayback", "下一集", false)
+            assertEquals(0, bar.progress)
+            assertEquals(0, bar.secondaryProgress)
+            assertFalse("seekTo" in fake.calls)
         }
 
     @Test fun seasonSettingHintOnlyAtEndOfFinalEpisode() = fixture { activity, fake, library, _ ->
