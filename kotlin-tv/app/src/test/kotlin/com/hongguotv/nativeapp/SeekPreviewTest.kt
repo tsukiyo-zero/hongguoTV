@@ -25,6 +25,42 @@ import org.robolectric.shadows.ShadowLooper
 @Config(sdk = [23, 26, 29])
 @LooperMode(LooperMode.Mode.PAUSED)
 class SeekPreviewTest {
+    private fun previewBoard() = requireNotNull(SeekStoryboard.parse(JSONObject("""{"big_thumbs":[{
+        "img_x_size":137,"img_y_size":241,"img_x_len":10,"img_y_len":10,"interval":1,
+        "img_num":100,"img_urls":["https://a.douyinpic.com/1"]}]}""")))
+
+    private fun previewCall() = okhttp3.OkHttpClient().newCall(
+        okhttp3.Request.Builder().url("https://a.douyinpic.com/1").build()
+    )
+
+    @Test fun previewReservesMemoryForPlayback() {
+        val mb = 1024L * 1024
+        val board = previewBoard()
+        assertTrue(SeekPreview.fitsPreviewBudget(board, 64 * mb, 20 * mb))
+        assertFalse(SeekPreview.fitsPreviewBudget(board, 64 * mb, 40 * mb))
+        assertFalse(SeekPreview.fitsPreviewBudget(board, 32 * mb, 0))
+    }
+
+    @Test fun canceledOrMismatchedSourceIsReleased() {
+        val board = previewBoard()
+        val small = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        assertNull(SeekPreview.shrinkPreview(small, board, previewCall()))
+        assertTrue(small.isRecycled)
+        val full = Bitmap.createBitmap(1370, 2410, Bitmap.Config.RGB_565)
+        assertNull(SeekPreview.shrinkPreview(full, board, previewCall().apply { cancel() }))
+        assertTrue(full.isRecycled)
+    }
+
+    @Test fun previewConvertsToArgbWithWholeCells() {
+        val full = Bitmap.createBitmap(1370, 2410, Bitmap.Config.RGB_565)
+        val result = requireNotNull(SeekPreview.shrinkPreview(full, previewBoard(), previewCall()))
+        assertTrue(full.isRecycled)
+        assertEquals(Bitmap.Config.ARGB_8888, result.config)
+        assertEquals(680, result.width)
+        assertEquals(1200, result.height)
+        result.recycle()
+    }
+
     @Test fun repeatedSeekRestoresIndicatorAtOriginalDeadline() {
         val events = mutableListOf<Boolean>()
         val indicator = SeekBufferIndicator(Handler(Looper.getMainLooper())) { events.add(it) }

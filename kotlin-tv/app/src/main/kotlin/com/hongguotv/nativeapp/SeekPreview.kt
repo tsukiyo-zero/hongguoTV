@@ -254,7 +254,10 @@ internal class SeekPreview @JvmOverloads constructor(
                 null
             }
             ui.post {
-                if (pending !== call) return@post
+                if (pending !== call) {
+                    image?.recycle()
+                    return@post
+                }
                 pending = null
                 bitmap = image
                 if (image == null) {
@@ -335,8 +338,34 @@ internal class SeekPreview @JvmOverloads constructor(
                 !(context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice &&
                 ImageDecoder.isMimeTypeSupported("image/heif")
 
+        // 原图与缩略图短暂共存。为播放器和解码器额外保留空间。
+        internal fun fitsPreviewBudget(board: SeekStoryboard, heap: Long, used: Long): Boolean {
+            val pixels = board.width.toLong() * board.columns * board.height * board.rows
+            val peak = pixels * 5
+            return peak <= heap / 3 && heap - used >= peak + maxOf(16L * 1024 * 1024, heap / 4)
+        }
+
+        private fun hasRoom(board: SeekStoryboard) = Runtime.getRuntime().run {
+            fitsPreviewBudget(board, maxMemory(), totalMemory() - freeMemory())
+        }
+
+        internal fun shrinkPreview(source: Bitmap, board: SeekStoryboard, call: Call): Bitmap? {
+            try {
+                if (call.isCanceled() || source.width != board.width * board.columns ||
+                    source.height != board.height * board.rows) return null
+                val target = Bitmap.createBitmap(
+                    board.width / 2 * board.columns, board.height / 2 * board.rows, Bitmap.Config.ARGB_8888
+                )
+                Canvas(target).drawBitmap(source, null, Rect(0, 0, target.width, target.height),
+                    Paint(Paint.FILTER_BITMAP_FLAG))
+                return target
+            } finally {
+                source.recycle()
+            }
+        }
+
         private fun load(call: Call, board: SeekStoryboard): Bitmap? {
-            if (Build.VERSION.SDK_INT < 29) return null
+            if (Build.VERSION.SDK_INT < 29 || !hasRoom(board)) return null
             val bytes = call.execute().use { response ->
                 if (!response.isSuccessful) return null
                 val body = response.body ?: return null
@@ -344,12 +373,14 @@ internal class SeekPreview @JvmOverloads constructor(
                 if (body.contentLength() > limit || body.source().request(limit + 1)) return null
                 body.bytes()
             }
-            if (call.isCanceled()) return null
-            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+            if (call.isCanceled() || !hasRoom(board)) return null
+            // 避开部分电视的 HEIF 解码器内置缩放，原尺寸解码后一次完成缩放和格式转换。
+            val source = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
                 require(info.size.width == board.width * board.columns && info.size.height == board.height * board.rows)
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                decoder.setTargetSize(board.width / 2 * board.columns, board.height / 2 * board.rows)
+                decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
             }
+            return shrinkPreview(source, board, call)
         }
     }
 }
