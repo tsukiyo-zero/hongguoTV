@@ -128,6 +128,15 @@ class SeekPreviewTest {
         assertFalse(allowed(metered = true))
     }
 
+    @Test fun ongoingLoadingAllowsImagesOnlyWithEnoughPlaybackTime() {
+        fun allowed(buffer: Long, busy: Boolean = false, needsNext: Boolean = false) =
+            PreviewWarmup.allowed(4000, 100000, buffer, 2f, true, busy, needsNext) { true }
+        assertFalse(allowed(59999))
+        assertTrue(allowed(60000))
+        assertFalse(allowed(60000, busy = true))
+        assertFalse(allowed(60000, needsNext = true))
+    }
+
     @Test fun busyPlayerSkipsSystemQueries() {
         fun allowed(stable: Long = 4000, loading: Boolean = false, busy: Boolean = false) =
             PreviewWarmup.allowed(stable, 90000, 18000, 1f, loading, busy, true) {
@@ -142,7 +151,8 @@ class SeekPreviewTest {
         assertTrue(PreviewWarmup.canDownload(12000, 1f, false, false))
         assertFalse(PreviewWarmup.canDownload(11999, 1f, false, false))
         assertFalse(PreviewWarmup.canDownload(23000, 2f, false, false))
-        assertFalse(PreviewWarmup.canDownload(30000, 1f, true, false))
+        assertFalse(PreviewWarmup.canDownload(29999, 1f, true, false))
+        assertTrue(PreviewWarmup.canDownload(30000, 1f, true, false))
         assertFalse(PreviewWarmup.canDownload(30000, 1f, false, true))
     }
 

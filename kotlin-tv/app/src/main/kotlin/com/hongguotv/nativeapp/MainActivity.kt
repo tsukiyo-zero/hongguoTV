@@ -3797,7 +3797,11 @@ class MainActivity : Activity() {
             }
 
             override fun onIsLoadingChanged(isLoading: Boolean) {
-                if (active() && isLoading) preview?.cancelDownload()
+                if (!isLoading || !active()) return
+                if (!PreviewWarmup.canDownload(
+                        p.bufferedPosition - p.currentPosition, p.playbackParameters.speed, true, prefetch.running,
+                    )
+                ) preview?.cancelDownload()
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {

@@ -28,6 +28,17 @@ import org.robolectric.shadows.ShadowLooper
 @LooperMode(LooperMode.Mode.PAUSED)
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackQueueTest {
+    @Test fun longerBufferPreservesStartupAndSmallHeapBudget() {
+        val mib = 1024 * 1024
+        assertEquals(12 * mib, EpisodeBuffer.targetBytes(true, 256))
+        assertEquals(12 * mib, EpisodeBuffer.targetBytes(false, 128))
+        assertEquals(16 * mib, EpisodeBuffer.targetBytes(false, 256))
+        assertEquals(30_000, EpisodeBuffer.MIN_MS)
+        assertEquals(300_000, EpisodeBuffer.MAX_MS)
+        assertEquals(1000, EpisodeBuffer.START_MS)
+        assertEquals(2000, EpisodeBuffer.RESUME_MS)
+    }
+
     private fun get(target: Any, name: String) =
         target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
 

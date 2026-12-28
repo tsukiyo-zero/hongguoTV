@@ -146,10 +146,11 @@ internal class PreviewMemory {
 }
 
 internal object PreviewWarmup {
+    // 持续下载正片时，预留足够的实际播放时间才允许取图。
     fun canDownload(bufferedMs: Long, speed: Float, loading: Boolean, prefetching: Boolean): Boolean =
-        !loading && !prefetching && speed > 0 && bufferedMs / speed >= 12000
+        !prefetching && speed > 0 && bufferedMs / speed >= (if (loading) 30_000 else 12_000)
 
-    // 先检查播放器状态，首播、缓冲和预加载期间不额外查询系统能力及网络。
+    // 先检查播放器状态，首播、缓冲不足和预加载期间不额外查询系统能力及网络。
     inline fun allowed(
         stableMs: Long, remainingMs: Long, bufferedMs: Long, speed: Float,
         loading: Boolean, prefetching: Boolean, needsNext: Boolean, canFetch: () -> Boolean,
