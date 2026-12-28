@@ -124,9 +124,6 @@ data class Rendition(
  * decoders at 1920x1088 with width/height checked independently, rejecting portrait sizes.
  */
 class StreamLadder(val renditions: List<Rendition>) {
-    var storyboard: SeekStoryboard? = null
-        internal set
-
     // 采集画质诊断时填充已过滤的档位数字，不持有原始响应，也不参与选流。
     var excludedBytevc2: List<Int> = emptyList()
         internal set
@@ -1458,8 +1455,6 @@ constructor(
         }
         fun ladder(rows: List<Rendition>) = StreamLadder(rows).apply {
             excludedBytevc2 = excluded.orEmpty()
-            // 缩略图元数据异常不能影响播放或触发额外的片源重试。
-            storyboard = runCatching { SeekStoryboard.parse(model) }.getOrNull()
         }
         if (inline.isNotEmpty()) return ladder(inline)
         val raw = model.opt("fallback_api") ?: run {

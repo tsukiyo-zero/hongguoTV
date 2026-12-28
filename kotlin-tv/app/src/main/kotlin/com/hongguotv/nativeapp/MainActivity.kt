@@ -445,7 +445,6 @@ class MainActivity : Activity() {
                     if (hud.visibility == View.VISIBLE) updatePlaybackText()
                     maybePrefetch()
                     maybePrepareSeason()
-                    maybeWarmPreview()
                     updateSeasonBanner()
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (player?.isPlaying == true && now - lastSaved > 5000) {
@@ -478,77 +477,18 @@ class MainActivity : Activity() {
         player?.let { userSeek(it, relayPlayerPosition(relayBaseOffsetMs, position)) }
     }
 
-    private val previewSupported by lazy { SeekPreview.supported(this) }
-    private val previewMemory = PreviewMemory()
-    private var preview: SeekPreview? = null
-    private val seekGesture = SeekGesture(main, ::previewPosition, ::finishPreview) {
+    private val seekGesture = SeekGesture(main, { position, _ -> previewPosition(position) }, ::finishPreview) {
         player?.let { relayEpisodePosition(relayBaseOffsetMs, it.currentPosition) }
     }
-    private var tapImageActive = false
-    private val hideTapImage = Runnable { clearTapImage() }
-    private val checkSeekBuffer = Runnable {
-        if (player?.playbackState == Player.STATE_BUFFERING) preview?.cancelDownload()
-    }
-
-    private fun clearTapImage() {
-        tapImageActive = false
-        main.removeCallbacks(hideTapImage)
-        main.removeCallbacks(checkSeekBuffer)
-        preview?.hide()
-    }
-
-    private fun maybeWarmPreview() {
-        val board = video?.storyboard ?: return
-        val p = player ?: return
-        val data = detail ?: return
-        if (!previewMemory.allowWarmup || !foreground ||
-            p.playbackState != Player.STATE_READY || waitingForFirstFrame ||
-            !playbackReady || playError || sleepStopped || relaySessionId != null || readySince == 0L ||
-            seekGesture.target != null || pendingSeek != null
-        ) return
-        val position = p.currentPosition
-        if (preview?.canWarm(board, position) == false) return
-        val needsNext = library.autoNext && sleepTimer.episodesLeft != 1 &&
-            episodeIndex < data.episodes.lastIndex && queuedNext == null && queuedRelay == null &&
-            prefetchSchedule.directAttempts == 0
-        val canWarm = PreviewWarmup.allowed(
-            android.os.SystemClock.elapsedRealtime() - readySince, p.duration - position,
-            p.bufferedPosition - position, p.playbackParameters.speed, p.isLoading,
-            prefetch.running, needsNext,
-        ) { previewSupported && !connectivity.isActiveNetworkMetered && networkAvailable() }
-        if (!canWarm) return
-        // 指定播放位置所在拼图，续播到后半段时无需再下载第一张。
-        (preview ?: SeekPreview(this).also { preview = it }).warm(board, position)
-    }
-
-    private fun previewPosition(position: Long, held: Boolean) {
+    private fun previewPosition(position: Long) {
         val p = player ?: return
         seekFeedback = SeekSteps.feedback(position - relayEpisodePosition(relayBaseOffsetMs, p.currentPosition))
         seekFeedbackUntil = android.os.SystemClock.uptimeMillis() + 1000
         showHud()
-        if (!previewMemory.allowImages || relaySessionId != null) return
-        val board = video?.storyboard ?: return
-        if (preview == null && !previewSupported) return
-        if (preview?.failed == true) return
-        val allowDownload = foreground && !waitingForFirstFrame && p.playbackState == Player.STATE_READY &&
-            PreviewWarmup.canDownload(
-                p.bufferedPosition - p.currentPosition, p.playbackParameters.speed, p.isLoading, prefetch.running,
-            )
-        if (!allowDownload && preview == null) return
-        val overlay = preview ?: SeekPreview(this).also { preview = it }
-        overlay.show(root, hud, board, position, p.duration.coerceAtLeast(1), formatTime(position),
-            allowDownload, tap = !held)
-        if (!held) {
-            // 定位不等图片。保留短暂的显示窗口，避免命中缓冲时首帧立即清掉缩略图。
-            tapImageActive = true
-            main.removeCallbacks(hideTapImage)
-            main.postDelayed(hideTapImage, 1000)
-        }
     }
 
     private fun finishPreview(position: Long?, tap: Boolean) {
         if (!tap) {
-            clearTapImage()
             if (screen == "player" && ::hud.isInitialized && hud.visibility == View.VISIBLE) scheduleHudHide()
         }
         if (position == null) {
@@ -566,7 +506,6 @@ class MainActivity : Activity() {
     private fun cancelPendingTap() {
         main.removeCallbacks(seekRunnable)
         pendingSeek = null
-        clearTapImage()
     }
 
     private fun releasePreview() {
@@ -574,12 +513,6 @@ class MainActivity : Activity() {
         seekGesture.cancel()
         main.removeCallbacks(hideHud)
         cancelPendingTap()
-        releasePreviewImages()
-    }
-
-    private fun releasePreviewImages() {
-        preview?.release()
-        preview = null
     }
 
     private fun previewKey(event: KeyEvent): Boolean {
@@ -594,8 +527,6 @@ class MainActivity : Activity() {
         if (p.duration <= 0) return true
         if (switchingSeason) cancelNextSeason()
         main.removeCallbacks(seekRunnable)
-        main.removeCallbacks(hideTapImage)
-        tapImageActive = false
         holdSpeed.cancel()
         val accumulating = pendingSeek != null
         val base = pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
@@ -3419,7 +3350,6 @@ class MainActivity : Activity() {
         val selectedIndex = index.coerceIn(0, data.episodes.lastIndex)
         releasePreview()
         val selectedEpisodeId = data.episodes[selectedIndex]
-        previewMemory.select(selectedEpisodeId)
         val maxQuality = library.maxQuality
         val preparedRelay =
             if (position == 0L && !recovering) {
@@ -3764,12 +3694,6 @@ class MainActivity : Activity() {
             override fun onPlaybackStateChanged(state: Int) {
                 if (!active()) return
                 if (state != Player.STATE_BUFFERING) seekIndicator.reset()
-                main.removeCallbacks(checkSeekBuffer)
-                if (state == Player.STATE_BUFFERING) {
-                    // 已缓冲区内的定位也会短暂进入缓冲状态，持续等待时再让出取图请求。
-                    if (tapImageActive && !prefetch.running) main.postDelayed(checkSeekBuffer, 250)
-                    else preview?.cancelDownload()
-                }
                 if (state == Player.STATE_READY) {
                     if (!p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
                         playerFailure(
@@ -3808,17 +3732,8 @@ class MainActivity : Activity() {
                 }
             }
 
-            override fun onIsLoadingChanged(isLoading: Boolean) {
-                if (!isLoading || !active()) return
-                if (!PreviewWarmup.canDownload(
-                        p.bufferedPosition - p.currentPosition, p.playbackParameters.speed, true, prefetch.running,
-                    )
-                ) preview?.cancelDownload()
-            }
-
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (active()) {
-                    if (!playing && p.playbackState != Player.STATE_READY && p.playbackState != Player.STATE_BUFFERING) preview?.cancelDownload()
                     if (hud.visibility == View.VISIBLE) showHud()
                     syncMediaSession()
                 }
@@ -3888,7 +3803,6 @@ class MainActivity : Activity() {
     }
 
     private fun cancelPrefetch() {
-        preview?.cancelDownload()
         cancelPrefetchState(keepPrepared = false)
     }
 
@@ -4157,7 +4071,6 @@ class MainActivity : Activity() {
     /** 保留各播放来源的资源交接顺序，只统一下一集的界面和恢复状态。 */
     private fun resetQueuedPlayback(title: String, completed: Boolean) {
         releasePreview()
-        detail?.episodes?.getOrNull(episodeIndex)?.let(previewMemory::select)
         main.removeCallbacks(seekRunnable)
         holdSpeed.cancel()
         relayCurrentCompleted = false
@@ -5870,7 +5783,6 @@ class MainActivity : Activity() {
     }
 
     private fun hidePlaybackOverlay() {
-        if (tapImageActive) clearTapImage()
         seekGesture.cancel()
         main.removeCallbacks(hideHud)
         if (waitingForFirstFrame && !playError && !hideAutoplayOverlay) {
@@ -6194,7 +6106,6 @@ class MainActivity : Activity() {
     }
 
     private fun showPanel() {
-        if (tapImageActive) clearTapImage()
         closeFinale()
         seasonBanner?.visibility = View.GONE
         if (playError) return
@@ -6377,7 +6288,6 @@ class MainActivity : Activity() {
     }
 
     private fun showEpisodePanel(anchor: View) {
-        if (tapImageActive) clearTapImage()
         if (switchingSeason) cancelNextSeason()
         val data = detail ?: return
         if (episodePanel != null) return
@@ -6972,12 +6882,6 @@ class MainActivity : Activity() {
         super.onTrimMemory(level)
         if (::artwork.isInitialized) artwork.trimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            // 内存紧张时释放图像，保留正在操作的时间定位和返回取消能力。
-            previewMemory.trim(level)
-            if (BuildConfig.DEBUG && screen == "player") android.util.Log.d(
-                "HongguoTV", "Seek preview trim level=$level warmup=${previewMemory.allowWarmup} images=${previewMemory.allowImages}",
-            )
-            releasePreviewImages()
             cancelPrefetch()
         }
     }

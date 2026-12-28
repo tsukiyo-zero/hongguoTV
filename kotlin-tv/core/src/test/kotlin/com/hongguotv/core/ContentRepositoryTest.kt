@@ -983,7 +983,7 @@ class ContentRepositoryTest {
         }
 
     @Test
-    fun storyboardUsesExistingModelAndCannotBreakSelection() {
+    fun unusedThumbnailMetadataDoesNotAffectSelectionOrTriggerRequests() {
         val previous = PlaybackShapeMemory.current()
         try {
             for (width in listOf(240, 0)) {
@@ -1000,7 +1000,6 @@ class ContentRepositoryTest {
                 }
                 val ladder = repo.streamLadder("123", collectQuality = true)
                 assertEquals(720, ladder.select(1080)!!.quality)
-                assertEquals(width > 0, ladder.storyboard != null)
                 assertEquals(1, requests)
             }
         } finally {
