@@ -23,7 +23,7 @@ import okhttp3.Request
 internal class SeekGesture(
     private val main: Handler,
     private val moved: (Long, Boolean) -> Unit,
-    private val finished: (Long?) -> Unit,
+    private val finished: (Long?, Boolean) -> Unit,
     private val currentPosition: () -> Long? = { null },
 ) {
     var target: Long? = null
@@ -33,8 +33,10 @@ internal class SeekGesture(
     private var key = 0
     private var suppressedKey = 0
     private var started = 0L
+    private var minimum = 0L
     private var limit = 0L
     private var step = 0L
+    private var continuing = false
     private var origin = 0L
     private val watchdog = Runnable { cancel() }
     private val advance = object : Runnable {
@@ -44,7 +46,7 @@ internal class SeekGesture(
             if (!held) {
                 held = true
                 elapsed = 0
-                origin = (currentPosition() ?: origin).coerceIn(0, limit)
+                if (!continuing) origin = (currentPosition() ?: origin).coerceIn(minimum, limit)
                 target = origin
                 moved(origin, true)
             } else {
@@ -59,10 +61,12 @@ internal class SeekGesture(
         }
     }
 
-    fun begin(event: KeyEvent, base: Long, duration: Long, seconds: Int) {
+    fun begin(event: KeyEvent, base: Long, duration: Long, seconds: Int, offset: Long = 0, accumulating: Boolean = false) {
+        continuing = accumulating
         key = event.keyCode
         started = event.eventTime
-        limit = (duration - 500).coerceAtLeast(0)
+        minimum = offset
+        limit = (duration - 500).coerceAtLeast(minimum)
         origin = base
         target = base
         step = SeekSteps.millis(seconds, 0)
@@ -73,7 +77,7 @@ internal class SeekGesture(
     private fun move(amount: Long) {
         val delta = if (key == KeyEvent.KEYCODE_DPAD_RIGHT) amount else -amount
         val before = target ?: return
-        val next = (before + delta).coerceIn(0, limit)
+        val next = (before + delta).coerceIn(minimum, limit)
         target = next
         if (!held || next != before) moved(next, held)
     }
@@ -97,7 +101,7 @@ internal class SeekGesture(
             main.postDelayed(watchdog, 1200)
         } else if (event.action == KeyEvent.ACTION_UP) {
             if (!held && event.eventTime - started < 400) move(step)
-            finish(target?.takeIf { it != origin })
+            finish(target?.takeIf { continuing || it != origin })
         }
         return true
     }
@@ -112,8 +116,9 @@ internal class SeekGesture(
         main.removeCallbacks(watchdog)
         main.removeCallbacks(advance)
         target = null
+        val tap = !held && position != null
         held = false
-        finished(position)
+        finished(position, tap)
     }
 }
 
@@ -188,13 +193,13 @@ internal class SeekPreview @JvmOverloads constructor(
 
     fun show(
         root: FrameLayout, hud: View, board: SeekStoryboard, position: Long, duration: Long,
-        time: String, allowDownload: Boolean,
+        time: String, allowDownload: Boolean, cacheOnly: Boolean = false,
     ) {
         if (failed || Build.VERSION.SDK_INT < 29) return
         val frame = board.frame(position)
         // 播放器忙时仍可读缓存。跨拼图只隐藏旧图，退回原区间还能复用。
-        if (!allowDownload) {
-            cancelDownload()
+        if (cacheOnly || !allowDownload) {
+            if (!cacheOnly) cancelDownload()
             if (sheet != frame.url || bitmap == null) {
                 visibility = GONE
                 return

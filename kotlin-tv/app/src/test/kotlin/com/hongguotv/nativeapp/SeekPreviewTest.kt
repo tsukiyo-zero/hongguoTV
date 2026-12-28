@@ -28,7 +28,7 @@ class SeekPreviewTest {
     private val moves = mutableListOf<Pair<Long, Boolean>>()
     private val commits = mutableListOf<Long?>()
     private val gesture = SeekGesture(Handler(Looper.getMainLooper()),
-        { ms, held -> moves.add(ms to held) }, { ms -> commits.add(ms) })
+        { ms, held -> moves.add(ms to held) }, { ms, _ -> commits.add(ms) })
     private fun key(time: Long, repeat: Int = 0, up: Boolean = false, code: Int = KeyEvent.KEYCODE_DPAD_RIGHT) =
         KeyEvent(0, time, if (up) KeyEvent.ACTION_UP else KeyEvent.ACTION_DOWN, code, repeat)
 
@@ -59,7 +59,7 @@ class SeekPreviewTest {
 
     @Test fun previewUsesLivePositionAndReleaseWithoutMovementDoesNotRewind() {
         val live = SeekGesture(Handler(Looper.getMainLooper()),
-            { ms, held -> moves.add(ms to held) }, { commits.add(it) }, { 30400L })
+            { ms, held -> moves.add(ms to held) }, { ms, _ -> commits.add(ms) }, { 30400L })
         live.begin(key(0), 30000, 60000, 15)
         waitMs(400)
         assertEquals(listOf(30400L to true), moves)
@@ -207,6 +207,7 @@ class SeekPreviewTest {
         assertNull(view.parent)
         assertTrue(tasks.isEmpty())
         view.warm(board, 0)
+        view.show(root, root, board, 12000, 145000, "", allowDownload = false, cacheOnly = true)
         assertNull(view.parent)
         show(0)
         show(25000)
@@ -216,7 +217,7 @@ class SeekPreviewTest {
         view.hide()
         show(102000, false)
         assertEquals(View.GONE, view.visibility)
-        show(35000, false)
+        view.show(root, root, board, 35000, 145000, "", allowDownload = false, cacheOnly = true)
         assertEquals(1, tasks.size)
         assertEquals(View.VISIBLE, view.visibility)
         show(102000)

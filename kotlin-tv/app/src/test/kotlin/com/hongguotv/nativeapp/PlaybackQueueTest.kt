@@ -1,5 +1,6 @@
 package com.hongguotv.nativeapp
 
+import android.view.KeyEvent
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.media3.common.*
@@ -153,6 +154,48 @@ class PlaybackQueueTest {
             set(activity, "foreground", false)
             controller.destroy()
         }
+    }
+
+    private fun arrow(activity: MainActivity, time: Long, up: Boolean = false, repeat: Int = 0) {
+        val event = KeyEvent(0, time, if (up) KeyEvent.ACTION_UP else KeyEvent.ACTION_DOWN,
+            KeyEvent.KEYCODE_DPAD_RIGHT, repeat)
+        activity.dispatchKeyEvent(event)
+    }
+
+    @Test fun tapsUpdateImmediatelyAndSeekOnceWithoutImages() = fixture { activity, fake, _, _ ->
+        activity.getSharedPreferences("native-playback-v1", 0).edit().putInt("seek-seconds", 5).apply()
+        repeat(4) { i ->
+            arrow(activity, i * 80L)
+            arrow(activity, i * 80L + 10, up = true)
+            assertEquals((i + 1) * 5000L, get(activity, "pendingSeek"))
+            ShadowLooper.idleMainLooper(80, TimeUnit.MILLISECONDS)
+        }
+        assertFalse("seekTo" in fake.calls)
+        ShadowLooper.idleMainLooper(120, TimeUnit.MILLISECONDS)
+        assertEquals(1, fake.calls.count { it == "seekTo" })
+        assertNull(get(activity, "pendingSeek"))
+        assertNull(get(activity, "preview"))
+        arrow(activity, 500)
+        arrow(activity, 550, up = true)
+        invoke(activity, "releasePreview")
+        ShadowLooper.idleMainLooper(300, TimeUnit.MILLISECONDS)
+        assertEquals(1, fake.calls.count { it == "seekTo" })
+    }
+
+    @Test fun earlyRepeatsCannotJumpAndNoStoryboardStillDrags() = fixture { activity, fake, _, _ ->
+        set(activity, "waitingForFirstFrame", true)
+        arrow(activity, 0)
+        set(activity, "waitingForFirstFrame", false)
+        repeat(8) { arrow(activity, 100L * it, repeat = it + 1) }
+        arrow(activity, 850, up = true)
+        ShadowLooper.idleMainLooper(900, TimeUnit.MILLISECONDS)
+        assertNull(get(activity, "pendingSeek"))
+        assertFalse("seekTo" in fake.calls)
+        arrow(activity, 1000)
+        ShadowLooper.idleMainLooper(700, TimeUnit.MILLISECONDS)
+        assertEquals(1000L, (get(activity, "seekGesture") as SeekGesture).target)
+        arrow(activity, 1701, up = true)
+        assertEquals(1, fake.calls.count { it == "seekTo" })
     }
 
     @Test fun seasonSettingHintOnlyAtEndOfFinalEpisode() = fixture { activity, fake, library, _ ->

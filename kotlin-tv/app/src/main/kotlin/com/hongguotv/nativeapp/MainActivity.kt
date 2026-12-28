@@ -438,14 +438,29 @@ class MainActivity : Activity() {
             hidePlaybackOverlay()
     }
     private val seekRunnable = Runnable {
-        pendingSeek?.let { player?.seekTo(relayPlayerPosition(relayBaseOffsetMs, it)) }
+        val position = pendingSeek ?: return@Runnable
         pendingSeek = null
+        if (preview?.visibility == View.VISIBLE) {
+            awaitingTapFrame = true
+            main.postDelayed(hideTapImage, 1000)
+        }
+        player?.seekTo(relayPlayerPosition(relayBaseOffsetMs, position))
     }
 
     private val previewSupported by lazy { SeekPreview.supported(this) }
     private val previewMemory = PreviewMemory()
     private var preview: SeekPreview? = null
-    private val seekGesture = SeekGesture(main, ::previewPosition, ::finishPreview) { player?.currentPosition }
+    private val seekGesture = SeekGesture(main, ::previewPosition, ::finishPreview) {
+        player?.let { relayEpisodePosition(relayBaseOffsetMs, it.currentPosition) }
+    }
+    private val hideTapImage = Runnable { awaitingTapFrame = false; preview?.hide() }
+    private var awaitingTapFrame = false
+
+    private fun clearTapImage() {
+        awaitingTapFrame = false
+        main.removeCallbacks(hideTapImage)
+        preview?.hide()
+    }
 
     private fun maybeWarmPreview() {
         val board = video?.storyboard ?: return
@@ -470,11 +485,18 @@ class MainActivity : Activity() {
 
     private fun previewPosition(position: Long, held: Boolean) {
         val p = player ?: return
-        seekFeedback = SeekSteps.feedback(position - p.currentPosition)
+        seekFeedback = SeekSteps.feedback(position - relayEpisodePosition(relayBaseOffsetMs, p.currentPosition))
         seekFeedbackUntil = android.os.SystemClock.uptimeMillis() + 1000
         showHud()
-        if (!held || !previewMemory.allowImages) return
+        if (!previewMemory.allowImages || relaySessionId != null) return
         val board = video?.storyboard ?: return
+        if (!held) {
+            // 短按只读已解码的拼图，不发请求，也不打断正在进行的预取。
+            preview?.show(root, hud, board, position, p.duration.coerceAtLeast(1),
+                formatTime(position), allowDownload = false, cacheOnly = true)
+            return
+        }
+        if (!previewSupported || preview?.failed == true) return
         val allowDownload = foreground && !waitingForFirstFrame && p.playbackState == Player.STATE_READY &&
             PreviewWarmup.canDownload(
                 p.bufferedPosition - p.currentPosition, p.playbackParameters.speed, p.isLoading, prefetch.running,
@@ -484,20 +506,29 @@ class MainActivity : Activity() {
         overlay.show(root, hud, board, position, p.duration.coerceAtLeast(1), formatTime(position), allowDownload)
     }
 
-    private fun finishPreview(position: Long?) {
-        preview?.hide()
+    private fun finishPreview(position: Long?, tap: Boolean) {
+        if (!tap) clearTapImage()
         if (position == null) {
             seekFeedbackUntil = 0
             if (screen == "player" && ::hud.isInitialized) updatePlaybackText()
             return
         }
         pendingSeek = position
-        seekRunnable.run()
+        if (tap) {
+            main.postDelayed(seekRunnable, 200)
+        } else seekRunnable.run()
         updatePlaybackText()
+    }
+
+    private fun cancelPendingTap() {
+        main.removeCallbacks(seekRunnable)
+        pendingSeek = null
+        clearTapImage()
     }
 
     private fun releasePreview() {
         seekGesture.cancel()
+        cancelPendingTap()
         releasePreviewImages()
     }
 
@@ -508,18 +539,23 @@ class MainActivity : Activity() {
 
     private fun previewKey(event: KeyEvent): Boolean {
         if (seekGesture.dispatch(event)) return true
-        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 ||
-            (event.keyCode != KeyEvent.KEYCODE_DPAD_LEFT && event.keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) ||
-            panel || playError || !playbackReady || waitingForFirstFrame || switchingSeason ||
-            relaySessionId != null || video?.storyboard == null || preview?.failed == true || !previewSupported
-        ) return false
-        val p = player ?: return false
-        if (p.duration <= 0) return false
+        if (event.action != KeyEvent.ACTION_DOWN || panel || playError) return false
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && pendingSeek != null) cancelPendingTap()
+        if (event.keyCode != KeyEvent.KEYCODE_DPAD_LEFT && event.keyCode != KeyEvent.KEYCODE_DPAD_RIGHT)
+            return false
+        // 首帧前不定位。没有对应按下事件的连发也不能落入旧的加速快进路径。
+        if (event.repeatCount != 0 || !playbackReady || waitingForFirstFrame) return true
+        val p = player ?: return true
+        if (p.duration <= 0) return true
+        if (switchingSeason) cancelNextSeason()
         main.removeCallbacks(seekRunnable)
+        main.removeCallbacks(hideTapImage)
+        awaitingTapFrame = false
         holdSpeed.cancel()
-        val base = pendingSeek ?: p.currentPosition
+        val accumulating = pendingSeek != null
+        val base = pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
         pendingSeek = null
-        seekGesture.begin(event, base, p.duration, seekSeconds)
+        seekGesture.begin(event, base, relayEpisodePosition(relayBaseOffsetMs, p.duration), seekSeconds, relayBaseOffsetMs, accumulating)
         return true
     }
 
@@ -3725,6 +3761,7 @@ class MainActivity : Activity() {
             }
 
             override fun onRenderedFirstFrame() {
+                if (active() && awaitingTapFrame) clearTapImage()
                 if (active() && firstFrame) {
                     firstFrame = false
                     playbackFirstFrame()
@@ -5955,8 +5992,7 @@ class MainActivity : Activity() {
         if (switchingSeason) cancelNextSeason()
         val p = player ?: return
         if (!playbackReady || p.duration <= 0) return
-        main.removeCallbacks(seekRunnable)
-        pendingSeek = null
+        cancelPendingTap()
         val relative = relayPlayerPosition(relayBaseOffsetMs, position)
         p.seekTo(relative.coerceIn(0, (p.duration - 500).coerceAtLeast(0)))
         updatePlaybackText()
@@ -6006,6 +6042,7 @@ class MainActivity : Activity() {
         seekGesture.cancel()
         holdSpeed.cancel()
         cancelNextSeason()
+        cancelPendingTap()
         sleepStopped = true
         requestedAutoplay = false
         retryAutoplay = false
@@ -6604,6 +6641,7 @@ class MainActivity : Activity() {
         if (!hasFocus) {
             holdSpeed.cancel()
             seekGesture.cancel()
+            if (pendingSeek != null) cancelPendingTap()
         }
         super.onWindowFocusChanged(hasFocus)
     }
