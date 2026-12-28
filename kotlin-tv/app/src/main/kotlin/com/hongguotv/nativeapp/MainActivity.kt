@@ -3564,6 +3564,7 @@ class MainActivity : Activity() {
                 ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                     max = 1000
                     progressTintList = android.content.res.ColorStateList.valueOf(accent)
+                    secondaryProgressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(177, 187, 199))
                     progressBackgroundTintList = android.content.res.ColorStateList.valueOf(surface)
                 }
             hud.addView(progressBar, lp(-1, dp(4)))
@@ -3590,6 +3591,7 @@ class MainActivity : Activity() {
         playbackText.text = preparingPlaybackText(recoveryDisplayActive, lastPlaybackFailure, false) +
             (if (recoveryDisplayActive) diagnosticSuffix() else "")
         progressBar.progress = 0
+        progressBar.secondaryProgress = 0
         progressBar.visibility = View.VISIBLE
         main.removeCallbacks(hideHud)
         hud.visibility = if (hideAutoplayOverlay) View.GONE else View.VISIBLE
@@ -4126,6 +4128,8 @@ class MainActivity : Activity() {
         relayFreshRecoveryUsed = false
         cancelRecovery()
         recovery.reset()
+        progressBar.progress = 0
+        progressBar.secondaryProgress = 0
         playbackTitle.text = "${title}  ·  第 ${episodeIndex+1} 集"
         controls.removeAllViews()
         controls.visibility = View.GONE
@@ -5932,7 +5936,8 @@ class MainActivity : Activity() {
             return
         }
         val p = player ?: return
-        val duration = relayEpisodePosition(relayBaseOffsetMs, p.duration.coerceAtLeast(0))
+        val mediaDuration = p.duration
+        val duration = relayEpisodePosition(relayBaseOffsetMs, mediaDuration.coerceAtLeast(0))
         val position = seekGesture.target ?: pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
         val state =
             when {
@@ -5955,6 +5960,11 @@ class MainActivity : Activity() {
                 (if (sleepTimer.active) "  ·  定时 ${sleepTimer.label()}" else "")
         progressBar.progress =
             if (duration > 0) (position * 1000 / duration).toInt().coerceIn(0, 1000) else 0
+        // 只显示本集的连续缓冲终点，不计入下一集预加载，也不随拖动目标虚增。
+        progressBar.secondaryProgress = if (mediaDuration > 0) {
+            val buffered = p.bufferedPosition.coerceIn(0L, mediaDuration)
+            (relayEpisodePosition(relayBaseOffsetMs, buffered) * 1000 / duration).toInt()
+        } else 0
     }
 
     private fun requestPlayback(play: Boolean) {

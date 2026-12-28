@@ -61,6 +61,8 @@ class PlaybackQueueTest {
     private class QueuePlayer {
         val items = mutableListOf(MediaItem.Builder().setMediaId("101").build())
         val calls = mutableListOf<String>()
+        var buffered = 0L
+        var duration = 90000L
         var state = Player.STATE_READY
         var index = 0
         val player =
@@ -74,7 +76,8 @@ class PlaybackQueueTest {
                     "getMediaItemCount" -> items.size
                     "getCurrentMediaItemIndex" -> index
                     "getCurrentPosition" -> 0L
-                    "getDuration" -> 90000L
+                    "getDuration" -> duration
+                    "getBufferedPosition" -> buffered
                     "getPlaybackState" -> state
                     "getPlaybackParameters" -> PlaybackParameters(1f)
                     "getPlayWhenReady",
@@ -197,6 +200,32 @@ class PlaybackQueueTest {
         arrow(activity, 1701, up = true)
         assertEquals(1, fake.calls.count { it == "seekTo" })
     }
+
+    @Test fun bufferBarTracksCurrentEpisodeOnlyAndResetsOnQueueTransition() =
+        fixture { activity, fake, _, _ ->
+            val bar = android.widget.ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal)
+            bar.max = 1000
+            set(activity, "progressBar", bar)
+            fun refresh(buffered: Long, expected: Int) {
+                fake.buffered = buffered
+                invoke(activity, "updatePlaybackText")
+                assertEquals(expected, bar.secondaryProgress)
+            }
+            set(activity, "pendingSeek", 72000L)
+            refresh(45000, 500)
+            assertEquals(800, bar.progress)
+            refresh(120000, 1000)
+            set(activity, "relayBaseOffsetMs", 30000L)
+            refresh(30000, 500)
+            fake.duration = C.TIME_UNSET
+            refresh(30000, 0)
+            fake.duration = 90000L
+            refresh(60000, 750)
+            invoke(activity, "resetQueuedPlayback", "下一集", false)
+            assertEquals(0, bar.progress)
+            assertEquals(0, bar.secondaryProgress)
+            assertFalse("seekTo" in fake.calls)
+        }
 
     @Test fun seasonSettingHintOnlyAtEndOfFinalEpisode() = fixture { activity, fake, library, _ ->
         library.seasonAutoplay = false
