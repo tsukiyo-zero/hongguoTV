@@ -176,6 +176,7 @@ internal class SeekPreview @JvmOverloads constructor(
     private var sheet: String? = null
     private var pending: Call? = null
     private var latest: SeekStoryboard.Frame? = null
+    private var tapTarget = false
     private var label = ""
     private var fraction = 0f
     var failed = false
@@ -206,18 +207,20 @@ internal class SeekPreview @JvmOverloads constructor(
 
     fun show(
         root: FrameLayout, hud: View, board: SeekStoryboard, position: Long, duration: Long,
-        time: String, allowDownload: Boolean, cacheOnly: Boolean = false,
+        time: String, allowDownload: Boolean, tap: Boolean = false,
     ) {
         if (failed || Build.VERSION.SDK_INT < 29) return
         val frame = board.frame(position)
         // 播放器忙时仍可读缓存。跨拼图只隐藏旧图，退回原区间还能复用。
-        if (cacheOnly || !allowDownload) {
-            if (!cacheOnly) cancelDownload()
-            if (sheet != frame.url || bitmap == null) {
+        if (!allowDownload) {
+            if (!tap) cancelDownload()
+            if (sheet != frame.url || (bitmap == null && !(tap && pending != null))) {
+                latest = null
                 visibility = GONE
                 return
             }
         }
+        tapTarget = tap
         latest = frame
         label = time
         fraction = position.toFloat() / duration
@@ -255,9 +258,9 @@ internal class SeekPreview @JvmOverloads constructor(
                 pending = null
                 bitmap = image
                 if (image == null) {
-                    // 后台预取失败不禁用本集的手动预览。
+                    // 后台预取或短按失败不禁用本集的长按预览。
                     sheet = null
-                    failed = latest != null
+                    failed = latest != null && !tapTarget
                 } else {
                     if (BuildConfig.DEBUG && latest == null) android.util.Log.d("HongguoTV", "Seek preview warmed")
                     latest?.let { display(board, it) }
@@ -295,7 +298,8 @@ internal class SeekPreview @JvmOverloads constructor(
         if (latest == null) return
         latest = null
         visibility = GONE
-        if (pending != null) clear()
+        // 短按提示到期后允许同一请求填充缓存，迟到的结果不能重新弹出。
+        if (pending != null && !tapTarget) clear()
     }
 
     private fun clear() {

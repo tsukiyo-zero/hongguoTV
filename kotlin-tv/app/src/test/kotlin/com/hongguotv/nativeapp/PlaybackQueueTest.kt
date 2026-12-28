@@ -349,6 +349,39 @@ class PlaybackQueueTest {
         activity.dispatchKeyEvent(event)
     }
 
+    @Test @Config(sdk = [29])
+    fun firstTapLoadsWithoutHoldAndRepeatedTapsReusePendingSheet() = fixture { activity, fake, _, remote ->
+        val board = requireNotNull(SeekStoryboard.parse(org.json.JSONObject("""{"big_thumbs":[{
+            "img_x_size":136,"img_y_size":240,"img_x_len":10,"img_y_len":10,"interval":1,
+            "img_num":90,"img_url":"https://a.douyinpic.com/tap"}]}""")))
+        val tasks = mutableListOf<Runnable>()
+        val overlay = SeekPreview(activity, { tasks.add(it) }) { _, _ ->
+            android.graphics.Bitmap.createBitmap(680, 1200, android.graphics.Bitmap.Config.ARGB_8888)
+        }
+        set(activity, "video", RemoteVideo(OkHttpClient(), remote.info, board))
+        set(activity, "preview", overlay)
+        fake.buffered = 80000
+        arrow(activity, 0)
+        arrow(activity, 10, up = true)
+        assertEquals(1, tasks.size)
+        arrow(activity, 50)
+        arrow(activity, 60, up = true)
+        assertEquals(1, tasks.size)
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+        assertEquals(1, fake.calls.count { it == "seekTo" })
+        tasks.single().run()
+        ShadowLooper.idleMainLooper()
+        assertEquals(android.view.View.VISIBLE, overlay.visibility)
+        ShadowLooper.idleMainLooper(800, TimeUnit.MILLISECONDS)
+        assertEquals(android.view.View.GONE, overlay.visibility)
+        arrow(activity, 1100)
+        arrow(activity, 1110, up = true)
+        assertEquals(android.view.View.VISIBLE, overlay.visibility)
+        assertEquals(1, tasks.size)
+        invoke(activity, "releasePreview")
+        assertNull(overlay.parent)
+    }
+
     @Test fun tapsUpdateImmediatelyAndSeekOnceWithoutImages() = fixture { activity, fake, _, _ ->
         activity.getSharedPreferences("native-playback-v1", 0).edit().putInt("seek-seconds", 5).apply()
         repeat(4) { i ->
