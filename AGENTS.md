@@ -23,3 +23,25 @@
 - The user prefers to install APKs and perform manual emulator/TV tests themselves, then send screenshots. Run automated checks and package locally; do not operate the emulator or install test builds unless explicitly requested again.
 
 - The native Mac client lives in `desktop-mac/`. The user authorized merging the tested Mac client into `main`; continue future Mac development on the long-lived `feature-mac-client` branch, retaining it after PR merges. Sync from `main` as needed. TV remains the priority; Mac has independent version/build numbers and a fixed `mac-stable` GitCode Release with `mac-update.json`, never marked Latest.
+
+## 日常协作与额度控制
+
+以下是默认工作方式。用户明确指定的范围优先，原有分支、验收、测试和发布规则继续适用。
+
+- 先确认当前分支和已有改动。熟悉项目时按需查阅[项目架构索引](docs/ARCHITECTURE.md)，按任务搜索相关入口、调用方和测试。复用本轮已核实的结论，分支、代码或外部接口变化时重新核对。
+- 从电视用户的实际操作出发，先判断功能能否减少按键、改善找剧或观看体验。避免重复入口、遮挡画面和无关重构。检查方向键路径、焦点恢复、返回层级和异常回退。
+- 播放相关改动优先保障老电视内存、高清播放、首帧、切集和缓冲。评估新增请求、解码与后台任务的触发和取消时机。区分代码推断、自动化测试和实机测量。
+- 开发中先跑针对性测试，交付前按上文完成相关检查。相同代码和环境下复用有效结果。纯文档改动核对内容、路径和差异即可。
+- 默认简短汇报结论、关键风险、验证结果和交付链接。日志仅摘取定位问题所需的脱敏片段。入口迁移时同步修正索引，避免写入临时分支状态。
+
+### 常用短指令
+
+| 用户说 | 默认处理 |
+|---|---|
+| 探讨一下 | 先讲用户价值、取舍和建议，默认不读代码、不修改 |
+| 验证一下 | 围绕具体问题核对实现、测试或接口，说明证据与局限，默认不改代码。操作模拟器仍需明确要求 |
+| 开始做吧 | 按已商定方案实现、自查、补充回归测试和文档，按上文交付测试包与 PR，等待验收 |
+| 增量检查 | 从上次已审查的提交开始看差异和受影响路径。缺少可靠基线时检查完整 PR |
+| 最终检查 | 对照目标分支审查完整 PR，按风险列出问题、验证缺口和合并建议，默认不修改、不合并 |
+| 打个包 | 默认生成当前版本的调试测试包，注明分支和文件位置，不发布 |
+| 发布吧 | 明确要求 TV 正式发布时执行上文统一发布流程 |
