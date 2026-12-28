@@ -94,6 +94,83 @@ class RelatedWorksTest {
     }
 
     @Test
+    fun finaleSharesPlanWithoutMixingSuggestionsIntoSeasonsOrRequestingVideos() {
+        var calls = 0
+        val plan = """{"code":0,"data":[
+            {"show_type":547,"video_data":[
+                {"series_id":"222","title":"长剧第二季","content_type":1007,"season_index":2},
+                {"series_id":"333","title":"小说","content_type":1,"episode_cnt":8}
+            ]},
+            {"show_type":506,"cell_data":[{},{"video_data":[
+                {"series_id":"111","title":"当前剧","content_type":1,"episode_cnt":1,"cover":"a"},
+                {"series_id":"222","title":"待上线","content_type":1,"episode_cnt":1,"cover":"a"},
+                {"series_id":"401","title":"长剧第三季","content_type":1004,"episode_cnt":5,"cover":"a"},
+                {"series_id":"402","title":"预告","content_type":1001,"episode_cnt":7,"cover":"a"},
+                {"series_id":"403","title":"未上线","content_type":1007,"episode_cnt":3,"cover":"a"},
+                {"series_id":"404","title":"下架","content_type":1,"episode_cnt":7,"disable_play":true,"cover":"a"},
+                {"series_id":"405","title":"空目录","content_type":1,"episode_cnt":0,"cover":"a"},
+                {"series_id":"406","title":"其他剧第三季","content_type":1004,"episode_cnt":8,"cover":"a"},
+                {"series_id":"407","title":"另一部","content_type":1004,"season_index":2,"episode_cnt":8,"cover":"a"},
+                {"series_id":"#","title":"无效","content_type":1,"episode_cnt":1,"cover":"a"},
+                {"series_id":"411","title":"真人剧","content_type":1,"episode_cnt":70,"cover":"a"},
+                {"series_id":"411","title":"重复","content_type":1,"episode_cnt":1,"cover":"a"}
+            ]},{"video_data":[
+                {"series_id":"412","title":"真人剧第二季","content_type":1,"episode_cnt":1,"cover":"b"},
+                {"series_id":"413","title":"漫剧","content_type":1004,"episode_cnt":80,"cover":"c"},
+                {"series_id":"414","title":"第三部","content_type":1,"episode_cnt":1,"cover":"d"},
+                {"series_id":"415","title":"第四部","content_type":1,"episode_cnt":1,"cover":"e"}
+            ]}]}
+        ]}"""
+        val repository = ContentRepository(http {
+            assertEquals("/reading/bookapi/plan/v:version/", it.url.encodedPath)
+            calls++
+            plan
+        })
+        val current = Series("111", "长剧")
+        assertEquals(SeriesFinale(), repository.finale(current, cacheOnly = true))
+        assertEquals(0, calls)
+        val works = repository.related(current.id)
+        assertEquals(listOf("222"), works.map { it.series.id })
+        assertNull(RelatedWorks.nextSeason(current, works))
+        val result = repository.finale(current)
+        assertEquals(works.single(), result.next)
+        assertEquals(listOf("411", "413", "414"), result.suggestions.map { it.id })
+        assertEquals("全 70 集", result.suggestions.first().badge)
+        assertEquals(1, calls)
+        assertEquals(result, repository.finale(current, cacheOnly = true))
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun finaleRequiresUniqueNextSeasonAndHonorsRefreshAndEviction() {
+        val current = Series("111", "长剧第3季")
+        val fourth = RelatedWork(Series("444", "长剧第四季"), "", false, 4)
+        val pending = fourth.copy(series = Series("445", "长剧4季"), upcoming = true)
+        fun match(vararg rows: RelatedWork) =
+            RelatedWorks.finale(current, RelatedPlan(rows.toList(), emptyList())).next
+        assertEquals(fourth, match(fourth))
+        assertEquals(pending, match(pending))
+        assertNull(match(fourth, pending))
+        assertNull(match(pending.copy(seasonIndex = 5)))
+        assertNull(match(pending.copy(series = Series("555", "另一部第四季"))))
+        assertEquals(fourth, RelatedWorks.nextSeason(current, listOf(fourth, pending)))
+        var calls = 0
+        val repository = ContentRepository(http {
+            calls++
+            if (calls > 1) """{"code":0,"data":[]}""" else
+                """{"code":0,"data":[{"show_type":547,"video_data":[
+                    {"series_id":"444","title":"长剧第四季","content_type":1004,"episode_cnt":20}]}]}"""
+        })
+        assertEquals("444", repository.finale(current).next?.series?.id)
+        repository.related(current.id, force = true)
+        assertEquals(SeriesFinale(), repository.finale(current))
+        assertEquals(2, calls)
+        repeat(8) { repository.related("other$it") }
+        repository.finale(current)
+        assertEquals(11, calls)
+    }
+
+    @Test
     fun sourceUsesOfficialRelatedCellAndEmptyResponseFailoverWithExplicitRefresh() {
         var calls = 0
         val repository =

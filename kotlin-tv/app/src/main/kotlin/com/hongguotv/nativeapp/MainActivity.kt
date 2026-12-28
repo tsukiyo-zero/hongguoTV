@@ -251,6 +251,7 @@ class MainActivity : Activity() {
         val cloudProgress: CloudProgress?,
         val cloudScope: Int,
         val actor: ActorVisit? = null,
+        val finale: FinaleVisit? = null,
     )
 
     private val detailTrail = java.util.ArrayDeque<DetailVisit>()
@@ -396,6 +397,9 @@ class MainActivity : Activity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var controls: LinearLayout
     private var panel = false
+    private var finalePanel: FinalePanel? = null
+    private var stoppedFinale: FinaleVisit? = null
+    private val finaleWork = PageWork(io, main, { foreground }, { isDestroyed }, { generation })
     private var playbackClock: TextClock? = null
     private var transportPlay: TextView? = null
     private var sleepButton: TextView? = null
@@ -688,6 +692,7 @@ class MainActivity : Activity() {
     }
 
     private fun invalidatePage() {
+        closeFinale()
         cancelNextSeason()
         generation++
         cancelWork()
@@ -2844,6 +2849,25 @@ class MainActivity : Activity() {
         })
     }
 
+    private fun showReservation(related: RelatedWork, anchor: View) {
+        val ticket = generation
+        tvTools.choose(
+            related.series.title,
+            listOf(cloudAccount.reservationLabel(related)),
+            anchor,
+            {
+                if (!cloudAccount.signedIn) cloudAccount.show()
+                else {
+                    val scope = cloudAccount.historyScope
+                    cloudAccount.reserve(related) { message ->
+                        if (ticket == generation && scope == cloudAccount.historyScope && anchor.isAttachedToWindow)
+                            tvTools.info("预约状态", message, anchor)
+                    }
+                }
+            },
+        )
+    }
+
     private fun showDetail(focusEpisode: Boolean) = showDetail(focusEpisode, null)
 
     private fun showDetail(focusEpisode: Boolean, restore: ActorVisit?) {
@@ -3146,23 +3170,7 @@ class MainActivity : Activity() {
                 { related, anchor ->
                     if (related.upcoming) {
                         if (!cloudAccount.signedIn) cloudAccount.show()
-                        else
-                            tvTools.choose(
-                                related.series.title,
-                                listOf(cloudAccount.reservationLabel(related)),
-                                anchor,
-                                { _ ->
-                                    val scope = cloudAccount.historyScope
-                                    cloudAccount.reserve(related) { message ->
-                                        if (
-                                            screen == "detail" &&
-                                                detail?.series?.id == data.series.id &&
-                                                scope == cloudAccount.historyScope
-                                        )
-                                            tvTools.info("预约状态", message, anchor)
-                                    }
-                                },
-                            )
+                        else showReservation(related, anchor)
                     } else {
                         if (detailTrail.size >= 10) detailTrail.removeFirst()
                         detailTrail.addLast(
@@ -3615,28 +3623,7 @@ class MainActivity : Activity() {
                     if (hud.visibility == View.VISIBLE) updatePlaybackText()
                 }
                 syncMediaSession()
-                if (state == Player.STATE_ENDED) {
-                    saveProgress(true)
-                    if (sleepTimer.episodeEnded()) stopForSleep()
-                    else if (
-                        foreground &&
-                            requestedAutoplay &&
-                            !pausedForLifecycle &&
-                            library.autoNext &&
-                            episodeIndex < data.episodes.lastIndex
-                    )
-                        playEpisode(episodeIndex + 1, automaticNext = true)
-                    else {
-                        val continueSeason = requestedAutoplay
-                        requestedAutoplay = false
-                        p.pause()
-                        playbackText.text = "本集已结束"
-                        if (continueSeason && foreground && !pausedForLifecycle && !sleepStopped &&
-                            library.autoNext && episodeIndex == data.episodes.lastIndex
-                        ) finishSeason(data)
-                        showPanel()
-                    }
-                }
+                if (state == Player.STATE_ENDED) onEpisodeEnded(data, p)
             }
 
             override fun onRenderedFirstFrame() {
@@ -5041,20 +5028,7 @@ class MainActivity : Activity() {
                     if (hud.visibility == View.VISIBLE) updatePlaybackText()
                 }
                 syncMediaSession()
-                if (state == Player.STATE_ENDED) {
-                    saveProgress(true)
-                    if (sleepTimer.episodeEnded()) stopForSleep()
-                    else if (
-                        foreground && requestedAutoplay && !pausedForLifecycle && library.autoNext &&
-                            !sleepStopped &&
-                            episodeIndex + 1 < data.episodes.size
-                    ) {
-                        playEpisode(episodeIndex + 1, automaticNext = true)
-                    } else if (foreground && requestedAutoplay && !pausedForLifecycle &&
-                        !sleepStopped && library.autoNext && episodeIndex == data.episodes.lastIndex) {
-                        finishSeason(data)
-                    }
-                }
+                if (state == Player.STATE_ENDED) onEpisodeEnded(data, p)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -5764,6 +5738,7 @@ class MainActivity : Activity() {
     }
 
     private fun showHud() {
+        if (finalePanel != null) return
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
         if (screen != "player") return
@@ -5824,6 +5799,12 @@ class MainActivity : Activity() {
     }
 
     private fun requestPlayback(play: Boolean) {
+        if (play && player?.playbackState == Player.STATE_ENDED && relayBaseOffsetMs > 0) {
+            // 伴机可能只从续播点开始转码，重播需从头重新取源。
+            playEpisode(episodeIndex)
+            return
+        }
+        if (play) closeFinale() else if (finalePanel != null) return
         holdSpeed.cancel()
         if (switchingSeason) cancelNextSeason()
         requestedAutoplay = play
@@ -5859,6 +5840,7 @@ class MainActivity : Activity() {
         if (!playbackReady || p.duration <= 0) return
         main.removeCallbacks(seekRunnable)
         pendingSeek = null
+        closeFinale()
         val relative = relayPlayerPosition(relayBaseOffsetMs, position)
         p.seekTo(relative.coerceIn(0, (p.duration - 500).coerceAtLeast(0)))
         updatePlaybackText()
@@ -5906,6 +5888,7 @@ class MainActivity : Activity() {
 
     private fun stopForSleep() {
         holdSpeed.cancel()
+        closeFinale()
         cancelNextSeason()
         sleepStopped = true
         requestedAutoplay = false
@@ -5979,6 +5962,7 @@ class MainActivity : Activity() {
         if (!playbackReady) return
         val duration = relayEpisodePosition(relayBaseOffsetMs, p.duration)
         if (duration <= 0) return
+        closeFinale()
         val step = SeekSteps.millis(seekSeconds, repeat)
         val basePosition = pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
         pendingSeek =
@@ -5995,6 +5979,7 @@ class MainActivity : Activity() {
     }
 
     private fun showPanel() {
+        closeFinale()
         seasonBanner?.visibility = View.GONE
         if (playError) return
         panel = true
@@ -6129,7 +6114,7 @@ class MainActivity : Activity() {
             addButton(controls, "取消本次跨季连播") {
                 seasonSuppressed = true
                 cancelNextSeason()
-                showPanel()
+                showEndOrControls()
             }
         }
         play.requestFocus()
@@ -6186,7 +6171,7 @@ class MainActivity : Activity() {
         saveProgress()
         var resumeOnClose = true
         val chooseEpisode: (Int) -> Unit = { selected ->
-            if (selected == episodeIndex) episodePanel?.dismiss()
+            if (selected == episodeIndex && finalePanel == null) episodePanel?.dismiss()
             else {
                 resumeOnClose = false
                 episodePanel?.dismiss()
@@ -6204,7 +6189,9 @@ class MainActivity : Activity() {
                 chooseEpisode,
                 {
                     episodePanel = null
-                    if (resumeOnClose && foreground && generation == ticket && screen == "player") {
+                    if (resumeOnClose && foreground && generation == ticket && finalePanel != null) {
+                        if (anchor.isAttachedToWindow) anchor.requestFocus()
+                    } else if (resumeOnClose && foreground && generation == ticket && screen == "player") {
                         if (requestedAutoplay && !sleepStopped && !pausedForLifecycle)
                             player?.play()
                         if (anchor.isAttachedToWindow) anchor.requestFocus()
@@ -6274,6 +6261,101 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun onEpisodeEnded(data: Detail, p: Player) {
+        saveProgress(true)
+        if (sleepTimer.episodeEnded()) return stopForSleep()
+        val advance = foreground && requestedAutoplay && !pausedForLifecycle && !sleepStopped && library.autoNext
+        if (episodeIndex < data.episodes.lastIndex) {
+            if (advance) return playEpisode(episodeIndex + 1, automaticNext = true)
+            if (relaySessionId != null) return
+        }
+        requestedAutoplay = false
+        p.pause()
+        if (advance && episodeIndex == data.episodes.lastIndex) finishSeason(data)
+        showEndOrControls()
+    }
+
+    private fun showAfterSeasonLookup() {
+        // 用户已经收起操作栏或移到其他操作时，迟到的跨季结果不能抢回焦点。
+        if (panel && hud.visibility == View.VISIBLE && transportPlay?.hasFocus() == true &&
+            episodePanel == null && !tvTools.showing) showEndOrControls()
+    }
+
+    private fun showEndOrControls() {
+        val data = detail ?: return
+        if (player?.playbackState != Player.STATE_ENDED || episodeIndex != data.episodes.lastIndex ||
+            switchingSeason || sleepStopped || playError || !foreground || episodePanel != null ||
+            tvTools.showing || pendingSeek != null) {
+            showPanel()
+            return
+        }
+        if (finalePanel != null) return
+        hidePlaybackOverlay()
+        seasonBanner?.visibility = View.GONE
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val view = attachFinale(data)
+        view.focusStart()
+        val cacheOnly = seasonState == SeasonState.FAILED || seasonState == SeasonState.UNMATCHED
+        finaleWork.start({
+            RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(4)) {
+                repository.finale(data.series, cacheOnly)
+            }
+        }, { result ->
+            if (finalePanel === view && player?.playbackState == Player.STATE_ENDED) view.bind(result)
+        }, { /* 推荐不可用时保留重播和选集。 */ })
+    }
+
+    private fun attachFinale(data: Detail): FinalePanel {
+        val view = FinalePanel(
+            this,
+            data.series,
+            seasonStatus = when {
+                seasonState == SeasonState.FAILED -> "跨季连播暂时不可用"
+                seasonSuppressed -> "本次已取消跨季连播"
+                library.autoNext && !library.seasonAutoplay -> "跨季自动连播未开启"
+                else -> ""
+            },
+            replay = { if (screen == "player") requestPlayback(true) else playEpisode(episodeIndex) },
+            episodes = ::showEpisodePanel,
+            upcoming = ::showReservation,
+            open = { target, options, index ->
+                val visit = FinaleVisit(options, index, directPlayback)
+                if (screen == "player") {
+                    sleepTimer.cancel()
+                    saveProgress()
+                    library.flush()
+                    releasePlayer()
+                }
+                if (detailTrail.size >= 10) detailTrail.removeFirst()
+                detailTrail.addLast(DetailVisit(data, episodeIndex, group,
+                    detailResume.cloud, detailResume.scope, finale = visit))
+                openDetail(target, fromRelated = true)
+            },
+        )
+        finalePanel = view
+        panel = true
+        root.addView(view, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        return view
+    }
+
+    private fun restoreFinale(data: Detail, visit: FinaleVisit) {
+        invalidatePage()
+        releaseCatalogViews()
+        screen = "finale"
+        directPlayback = visit.direct
+        root.removeAllViews()
+        root.background = TvVisual.backdrop(this)
+        attachFinale(data).restore(visit)
+    }
+
+    private fun closeFinale() {
+        val view = finalePanel ?: return
+        finalePanel = null
+        finaleWork.cancel()
+        panel = false
+        root.removeView(view)
+    }
+
     private fun cancelNextSeason() {
         seasonGeneration++
         seasonState = SeasonState.IDLE
@@ -6318,7 +6400,10 @@ class MainActivity : Activity() {
             }
             nextSeasonWork = next
             if (waiting) {
-                if (next == null) seasonState = SeasonState.UNMATCHED else finishSeason(current)
+                if (next == null) {
+                    seasonState = SeasonState.UNMATCHED
+                    showAfterSeasonLookup()
+                } else finishSeason(current)
             } else if (next != null) {
                 val banner = text("本季结束后播放《${next.series.title}》 · 取消请按 ↑ 操作菜单", 13f).apply {
                     setPadding(dp(14), dp(9), dp(14), dp(9))
@@ -6335,6 +6420,7 @@ class MainActivity : Activity() {
         }, {
             if (token == seasonGeneration) {
                 seasonState = if (seasonState == SeasonState.WAITING) SeasonState.FAILED else SeasonState.CHECKED
+                if (seasonState == SeasonState.FAILED) showAfterSeasonLookup()
             }
         })
     }
@@ -6365,7 +6451,7 @@ class MainActivity : Activity() {
             cancelNextSeason()
             seasonState = SeasonState.FAILED
             playbackText.text = "下一季暂时无法加载，请稍后手动选择"
-            showPanel()
+            showAfterSeasonLookup()
         } })
     }
 
@@ -6374,6 +6460,7 @@ class MainActivity : Activity() {
         preservedRelayReuse: ReusableRelayWait? = null,
         preserveAdoptedRelay: Boolean = false,
     ) {
+        closeFinale()
         holdSpeed.cancel()
         main.removeCallbacks(showAutoNextHint)
         autoNextPreparingHint = false
@@ -6436,6 +6523,15 @@ class MainActivity : Activity() {
             finish()
             return
         }
+        finalePanel?.let {
+            if (!it.back()) {
+                closeFinale()
+                if (screen == "finale") {
+                    if (directPlayback) showCatalog() else showDetail(true)
+                }
+            }
+            return
+        }
         if (screen == "catalog" && tab == 6) {
             if (settingsRows.any { it.hasFocus() }) { settingsSidebar.getOrNull(settingsGroup)?.requestFocus(); return }
             if (settingsSidebar.any { it.hasFocus() }) { nav[6].requestFocus(); return }
@@ -6466,7 +6562,11 @@ class MainActivity : Activity() {
                     detailResume.scope = previous.cloudScope
                     episodeIndex = previous.episode
                     group = previous.group
-                    if (previous.actor != null) showActor(previous.actor) else showDetail(false)
+                    when {
+                        previous.finale != null -> restoreFinale(previous.detail, previous.finale)
+                        previous.actor != null -> showActor(previous.actor)
+                        else -> showDetail(false)
+                    }
                 }
             }
             else ->
@@ -6495,7 +6595,7 @@ class MainActivity : Activity() {
             seek = { direction, repeat -> seek(direction, repeat) },
             togglePlayback = { togglePlayback() },
             showEpisodePanel = { showEpisodePanel(hud) },
-            showPanel = { showPanel() },
+            showPanel = { showEndOrControls() },
             showHud = { showHud() },
         )
     }
@@ -6509,6 +6609,10 @@ class MainActivity : Activity() {
         if (screen == "player" && holdSpeed.dispatch(event,
                 !panel && !playError && playbackReady && player?.isPlaying == true)) return true
         if (navigation.enter(event, root)) return true
+        if (finalePanel != null && screen == "player" && event.keyCode == KeyEvent.KEYCODE_MENU) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) showPanel()
+            return true
+        }
         if (screen == "player" && playbackKeys.dispatch(event, panel, playError)) return true
         return super.dispatchKeyEvent(event)
     }
@@ -6522,6 +6626,7 @@ class MainActivity : Activity() {
                 val autoplay = player?.playWhenReady == true && !pausedForLifecycle
                 playEpisode(episodeIndex, position, autoplay)
             }
+            "finale" -> finalePanel?.requestLayout()
             "actor" -> actorVisit?.let(::showActor)
             "detail" -> if (detail != null) showDetail(false, captureCast?.invoke())
             else -> showCatalog()
@@ -6540,7 +6645,14 @@ class MainActivity : Activity() {
             else if (restoreStoppedPage) {
                 restoreStoppedPage = false
                 when (screen) {
-                    "player" -> playEpisode(episodeIndex, startPosition, autoplay = false)
+                    "player" -> {
+                        val visit = stoppedFinale
+                        stoppedFinale = null
+                        val data = detail
+                        if (visit != null && data != null) restoreFinale(data, visit)
+                        else playEpisode(episodeIndex, startPosition, autoplay = false)
+                    }
+                    "finale" -> Unit
                     "actor" -> actorVisit?.let(::showActor)
                     "detail" ->
                         if (detail != null) showDetail(false, captureCast?.invoke())
@@ -6575,6 +6687,7 @@ class MainActivity : Activity() {
                         )
                 }
             } else {
+                finaleWork.resume()
                 castWork.resume()
                 pageWork.resume()
             }
@@ -6619,9 +6732,13 @@ class MainActivity : Activity() {
         cancelWork()
         tvTools.close()
         if (screen == "player") {
+            stoppedFinale = finalePanel?.snapshot(directPlayback)
             startPosition = currentPosition()
             saveProgress()
             releasePlayer()
+        } else if (screen == "finale") {
+            episodePanel?.dismiss()
+            episodePanel = null
         }
         artwork.cancelPage(clearMemory = true)
         library.flush()
@@ -6638,6 +6755,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         generation++
         cancelWork()
+        finaleWork.cancel()
         if (networkRegistered) connectivity.unregisterNetworkCallback(networkCallback)
         social.destroy()
         favoriteMonitor.destroy()
