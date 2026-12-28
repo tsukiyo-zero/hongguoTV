@@ -62,6 +62,7 @@ class PlaybackQueueTest {
         val items = mutableListOf(MediaItem.Builder().setMediaId("101").build())
         val calls = mutableListOf<String>()
         var buffered = 0L
+        var currentMs = 0L
         var duration = 90000L
         var state = Player.STATE_READY
         var index = 0
@@ -75,7 +76,7 @@ class PlaybackQueueTest {
                     "getCurrentMediaItem" -> items.getOrNull(index)
                     "getMediaItemCount" -> items.size
                     "getCurrentMediaItemIndex" -> index
-                    "getCurrentPosition" -> 0L
+                    "getCurrentPosition" -> currentMs
                     "getDuration" -> duration
                     "getBufferedPosition" -> buffered
                     "getPlaybackState" -> state
@@ -213,7 +214,16 @@ class PlaybackQueueTest {
             }
             set(activity, "pendingSeek", 72000L)
             refresh(45000, 500)
-            assertEquals(800, bar.progress)
+            assertEquals(0, bar.progress)
+            val status = get(activity, "playbackText") as TextView
+            assertTrue(status.text.contains("已缓冲 45 秒"))
+            fake.currentMs = 9000
+            refresh(45000, 500)
+            assertEquals(100, bar.progress)
+            assertTrue(status.text.contains("已缓冲 36 秒"))
+            refresh(9000, 100)
+            assertTrue(status.text.contains("暂无缓冲"))
+            refresh(54000, 600)
             refresh(120000, 1000)
             set(activity, "relayBaseOffsetMs", 30000L)
             refresh(30000, 500)

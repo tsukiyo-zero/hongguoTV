@@ -393,6 +393,25 @@ class MainActivity : Activity() {
     private var pausedForLifecycle = false
     private lateinit var hud: LinearLayout
     private lateinit var playbackText: TextView
+    private class PlaybackBar(context: android.content.Context) :
+        ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal) {
+        private val marker = android.graphics.Paint().apply { color = Color.WHITE }
+        var target: Int? = null
+            set(value) {
+                if (field == value) return
+                field = value
+                invalidate()
+            }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            super.onDraw(canvas)
+            val value = target ?: return
+            val size = (5 * resources.displayMetrics.density).coerceAtMost(width.toFloat())
+            val left = (value.toFloat() / max * width - size / 2).coerceIn(0f, width - size)
+            canvas.drawRect(left, 0f, left + size, height.toFloat(), marker)
+        }
+    }
+
     private lateinit var progressBar: ProgressBar
     private lateinit var controls: LinearLayout
     private var panel = false
@@ -466,13 +485,15 @@ class MainActivity : Activity() {
         val board = video?.storyboard ?: return
         val p = player ?: return
         val data = detail ?: return
-        if (preview != null || !previewMemory.allowWarmup || !foreground || !p.isPlaying || waitingForFirstFrame ||
+        if (preview?.canWarm == false || !previewMemory.allowWarmup || !foreground ||
+            p.playbackState != Player.STATE_READY || waitingForFirstFrame ||
             !playbackReady || playError || sleepStopped || relaySessionId != null || readySince == 0L ||
             seekGesture.target != null || pendingSeek != null
         ) return
         val position = p.currentPosition
         val needsNext = library.autoNext && sleepTimer.episodesLeft != 1 &&
-            episodeIndex < data.episodes.lastIndex && queuedNext == null && queuedRelay == null
+            episodeIndex < data.episodes.lastIndex && queuedNext == null && queuedRelay == null &&
+            prefetchSchedule.directAttempts == 0
         val canWarm = PreviewWarmup.allowed(
             android.os.SystemClock.elapsedRealtime() - readySince, p.duration - position,
             p.bufferedPosition - position, p.playbackParameters.speed, p.isLoading,
@@ -480,7 +501,7 @@ class MainActivity : Activity() {
         ) { previewSupported && !connectivity.isActiveNetworkMetered && networkAvailable() }
         if (!canWarm) return
         // 指定播放位置所在拼图，续播到后半段时无需再下载第一张。
-        preview = SeekPreview(this).also { it.warm(board, position) }
+        (preview ?: SeekPreview(this).also { preview = it }).warm(board, position)
     }
 
     private fun previewPosition(position: Long, held: Boolean) {
@@ -3561,7 +3582,7 @@ class MainActivity : Activity() {
             playbackText = text("", 15f, muted).apply { setPadding(0, dp(10), 0, dp(9)) }
             hud.addView(playbackText)
             progressBar =
-                ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                PlaybackBar(this).apply {
                     max = 1000
                     progressTintList = android.content.res.ColorStateList.valueOf(accent)
                     secondaryProgressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(177, 187, 199))
@@ -3592,6 +3613,7 @@ class MainActivity : Activity() {
             (if (recoveryDisplayActive) diagnosticSuffix() else "")
         progressBar.progress = 0
         progressBar.secondaryProgress = 0
+        (progressBar as? PlaybackBar)?.target = null
         progressBar.visibility = View.VISIBLE
         main.removeCallbacks(hideHud)
         hud.visibility = if (hideAutoplayOverlay) View.GONE else View.VISIBLE
@@ -3780,7 +3802,7 @@ class MainActivity : Activity() {
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (active()) {
-                    if (!playing) preview?.cancelDownload()
+                    if (!playing && p.playbackState != Player.STATE_READY) preview?.cancelDownload()
                     if (hud.visibility == View.VISIBLE) showHud()
                     syncMediaSession()
                 }
@@ -4130,6 +4152,7 @@ class MainActivity : Activity() {
         recovery.reset()
         progressBar.progress = 0
         progressBar.secondaryProgress = 0
+        (progressBar as? PlaybackBar)?.target = null
         playbackTitle.text = "${title}  ·  第 ${episodeIndex+1} 集"
         controls.removeAllViews()
         controls.visibility = View.GONE
@@ -5938,7 +5961,19 @@ class MainActivity : Activity() {
         val p = player ?: return
         val mediaDuration = p.duration
         val duration = relayEpisodePosition(relayBaseOffsetMs, mediaDuration.coerceAtLeast(0))
-        val position = seekGesture.target ?: pendingSeek ?: relayEpisodePosition(relayBaseOffsetMs, p.currentPosition)
+        val current = p.currentPosition.coerceAtLeast(0L)
+        val actual = relayEpisodePosition(relayBaseOffsetMs, current)
+        val target = seekGesture.target ?: pendingSeek
+        val position = target ?: actual
+        val buffered = p.bufferedPosition.coerceIn(0L, mediaDuration.coerceAtLeast(0L))
+        val ahead = buffered - current
+        val bufferLabel = when {
+            mediaDuration <= 0 || p.playbackState == Player.STATE_ENDED -> ""
+            ahead <= 0 -> "  ·  暂无缓冲"
+            buffered == mediaDuration -> "  ·  已缓冲至片尾"
+            ahead < 1000 -> "  ·  缓冲不足 1 秒"
+            else -> "  ·  已缓冲 ${ahead / 1000} 秒"
+        }
         val state =
             when {
                 seekGesture.held -> "松开定位 · 返回取消"
@@ -5957,14 +5992,12 @@ class MainActivity : Activity() {
             }
         playbackText.text =
             "$state  ·  ${formatTime(position)} / ${formatTime(duration)}  ·  $quality  ·  ${PlaybackSpeed.label(p.playbackParameters.speed)}" +
-                (if (sleepTimer.active) "  ·  定时 ${sleepTimer.label()}" else "")
-        progressBar.progress =
-            if (duration > 0) (position * 1000 / duration).toInt().coerceIn(0, 1000) else 0
-        // 只显示本集的连续缓冲终点，不计入下一集预加载，也不随拖动目标虚增。
-        progressBar.secondaryProgress = if (mediaDuration > 0) {
-            val buffered = p.bufferedPosition.coerceIn(0L, mediaDuration)
-            (relayEpisodePosition(relayBaseOffsetMs, buffered) * 1000 / duration).toInt()
-        } else 0
+                (if (sleepTimer.active) "  ·  定时 ${sleepTimer.label()}" else "") + bufferLabel
+        // 拖动时只移动目标标记，避免用虚拟位置覆盖本集实际缓冲区。
+        fun scale(ms: Long) = if (mediaDuration > 0) (ms * 1000 / duration).toInt().coerceIn(0, 1000) else 0
+        progressBar.progress = scale(actual)
+        progressBar.secondaryProgress = scale(relayEpisodePosition(relayBaseOffsetMs, buffered))
+        (progressBar as? PlaybackBar)?.target = target?.let { scale(it) }
     }
 
     private fun requestPlayback(play: Boolean) {

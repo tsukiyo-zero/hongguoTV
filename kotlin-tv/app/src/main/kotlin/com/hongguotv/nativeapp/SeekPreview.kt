@@ -180,15 +180,23 @@ internal class SeekPreview @JvmOverloads constructor(
     var failed = false
         private set
 
-    // 每集最多试一次，不替换用户已经请求的图片，也不提前挂载视图。
+    // 正片加载可能打断取图，空闲后仅补试一次。
+    private var warmAttempts = 0
+    val canWarm: Boolean
+        get() = sheet == null && !failed && warmAttempts < 2
+
     fun warm(board: SeekStoryboard, position: Long) {
-        if (sheet == null && !failed && Build.VERSION.SDK_INT >= 29) {
+        if (canWarm && Build.VERSION.SDK_INT >= 29) {
+            warmAttempts++
             request(board, board.frame(position))
         }
     }
 
     fun cancelDownload() {
-        if (pending != null) clear()
+        if (pending != null) {
+            latest = null
+            clear()
+        }
     }
 
     fun show(

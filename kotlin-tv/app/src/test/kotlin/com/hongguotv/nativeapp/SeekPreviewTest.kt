@@ -166,6 +166,33 @@ class SeekPreviewTest {
     }
 
     @Test @Config(sdk = [29])
+    fun interruptedWarmupRecoversForTapWithoutLongPress() {
+        val root = FrameLayout(RuntimeEnvironment.getApplication())
+        val tasks = mutableListOf<Runnable>()
+        val board = requireNotNull(SeekStoryboard.parse(JSONObject("""{"big_thumbs":[{
+            "img_x_size":136,"img_y_size":240,"img_x_len":10,"img_y_len":10,"interval":1,
+            "img_num":100,"img_url":"https://a.douyinpic.com/1"}]}""")))
+        var decoded = 0
+        val view = SeekPreview(root.context, { tasks.add(it) }) { _, _ ->
+            decoded++
+            Bitmap.createBitmap(680, 1200, Bitmap.Config.ARGB_8888)
+        }
+        view.warm(board, 0)
+        view.cancelDownload()
+        assertTrue(view.canWarm)
+        view.warm(board, 0)
+        view.warm(board, 0)
+        assertEquals(2, tasks.size)
+        tasks.forEach { it.run() }
+        ShadowLooper.idleMainLooper()
+        view.show(root, root, board, 12000, 100000, "", false, cacheOnly = true)
+        assertEquals(View.VISIBLE, view.visibility)
+        assertEquals(1, decoded)
+        assertFalse(view.canWarm)
+        view.release()
+    }
+
+    @Test @Config(sdk = [29])
     fun cancelledWarmupSkipsDecodeAndManualRequestStillWorks() {
         val root = FrameLayout(RuntimeEnvironment.getApplication())
         val tasks = mutableListOf<Runnable>()
