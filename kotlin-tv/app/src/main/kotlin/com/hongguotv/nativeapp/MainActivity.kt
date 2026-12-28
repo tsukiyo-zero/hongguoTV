@@ -456,6 +456,18 @@ class MainActivity : Activity() {
         if (screen == "player" && player?.isPlaying == true && !playError && !waitingForFirstFrame && root.hasWindowFocus())
             hidePlaybackOverlay()
     }
+    private val seekIndicator = SeekBufferIndicator(main) { hidden ->
+        playerView?.setShowBuffering(if (hidden) PlayerView.SHOW_BUFFERING_NEVER else PlayerView.SHOW_BUFFERING_ALWAYS)
+    }
+
+    private fun userSeek(p: ExoPlayer, position: Long) {
+        if (p.playbackState == Player.STATE_READY && !waitingForFirstFrame && playerView != null) {
+            seekIndicator.begin()
+        }
+        p.seekTo(position)
+        if (p.playbackState != Player.STATE_BUFFERING) seekIndicator.reset()
+    }
+
     private val seekRunnable = Runnable {
         val position = pendingSeek ?: return@Runnable
         pendingSeek = null
@@ -463,7 +475,7 @@ class MainActivity : Activity() {
             awaitingTapFrame = true
             main.postDelayed(hideTapImage, 1000)
         }
-        player?.seekTo(relayPlayerPosition(relayBaseOffsetMs, position))
+        player?.let { userSeek(it, relayPlayerPosition(relayBaseOffsetMs, position)) }
     }
 
     private val previewSupported by lazy { SeekPreview.supported(this) }
@@ -548,6 +560,7 @@ class MainActivity : Activity() {
     }
 
     private fun releasePreview() {
+        seekIndicator.reset()
         seekGesture.cancel()
         cancelPendingTap()
         releasePreviewImages()
@@ -3735,6 +3748,7 @@ class MainActivity : Activity() {
 
             override fun onPlaybackStateChanged(state: Int) {
                 if (!active()) return
+                if (state != Player.STATE_BUFFERING) seekIndicator.reset()
                 if (state == Player.STATE_BUFFERING) preview?.cancelDownload()
                 if (state == Player.STATE_READY) {
                     if (!p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
@@ -5193,6 +5207,7 @@ class MainActivity : Activity() {
 
             override fun onPlaybackStateChanged(state: Int) {
                 if (!active()) return
+                if (state != Player.STATE_BUFFERING) seekIndicator.reset()
                 anchorRelayStartIfNeeded()
                 if (state == Player.STATE_READY) {
                     playbackReady = true
@@ -6041,7 +6056,7 @@ class MainActivity : Activity() {
         if (!playbackReady || p.duration <= 0) return
         cancelPendingTap()
         val relative = relayPlayerPosition(relayBaseOffsetMs, position)
-        p.seekTo(relative.coerceIn(0, (p.duration - 500).coerceAtLeast(0)))
+        userSeek(p, relative.coerceIn(0, (p.duration - 500).coerceAtLeast(0)))
         updatePlaybackText()
         syncMediaSession()
         showHud()

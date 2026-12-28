@@ -345,3 +345,26 @@ internal class SeekPreview @JvmOverloads constructor(
         }
     }
 }
+
+// 仅在用户定位前暂时隐藏转圈，连续定位不延长已经开始的等待。
+internal class SeekBufferIndicator(
+    private val handler: android.os.Handler,
+    private val suppress: (Boolean) -> Unit,
+) {
+    private var delayed = false
+    private val restore = Runnable { reset() }
+
+    fun begin() {
+        if (delayed) return
+        delayed = true
+        suppress(true)
+        handler.postDelayed(restore, 250)
+    }
+
+    fun reset() {
+        if (!delayed) return
+        delayed = false
+        handler.removeCallbacks(restore)
+        suppress(false)
+    }
+}

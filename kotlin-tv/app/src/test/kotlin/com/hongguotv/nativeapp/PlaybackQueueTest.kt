@@ -28,6 +28,12 @@ import org.robolectric.shadows.ShadowLooper
 @LooperMode(LooperMode.Mode.PAUSED)
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackQueueTest {
+    @Test fun backBufferFollowsDeviceBudget() {
+        assertEquals(15_000, EpisodeBuffer.backMs(true, 256))
+        assertEquals(15_000, EpisodeBuffer.backMs(false, 128))
+        assertEquals(60_000, EpisodeBuffer.backMs(false, 256))
+    }
+
     @Test fun longerBufferPreservesStartupAndSmallHeapBudget() {
         val mib = 1024 * 1024
         assertEquals(12 * mib, EpisodeBuffer.targetBytes(true, 256))

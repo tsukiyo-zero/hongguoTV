@@ -25,6 +25,32 @@ import org.robolectric.shadows.ShadowLooper
 @Config(sdk = [23, 26, 29])
 @LooperMode(LooperMode.Mode.PAUSED)
 class SeekPreviewTest {
+    @Test fun repeatedSeekRestoresIndicatorAtOriginalDeadline() {
+        val events = mutableListOf<Boolean>()
+        val indicator = SeekBufferIndicator(Handler(Looper.getMainLooper())) { events.add(it) }
+        indicator.begin()
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+        indicator.begin()
+        ShadowLooper.idleMainLooper(49, TimeUnit.MILLISECONDS)
+        assertEquals(listOf(true), events)
+        ShadowLooper.idleMainLooper(1, TimeUnit.MILLISECONDS)
+        assertEquals(listOf(true, false), events)
+    }
+
+    @Test fun fastSeekOrEpisodeChangeCancelsOldDeadline() {
+        val events = mutableListOf<Boolean>()
+        val indicator = SeekBufferIndicator(Handler(Looper.getMainLooper())) { events.add(it) }
+        indicator.begin()
+        ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+        indicator.reset()
+        indicator.begin()
+        ShadowLooper.idleMainLooper(150, TimeUnit.MILLISECONDS)
+        assertEquals(listOf(true, false, true), events)
+        indicator.reset()
+        ShadowLooper.idleMainLooper(300, TimeUnit.MILLISECONDS)
+        assertEquals(listOf(true, false, true, false), events)
+    }
+
     private val moves = mutableListOf<Pair<Long, Boolean>>()
     private val commits = mutableListOf<Long?>()
     private val gesture = SeekGesture(Handler(Looper.getMainLooper()),
