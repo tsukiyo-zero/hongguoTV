@@ -220,7 +220,9 @@ class SeekPreviewTest {
         assertFalse(allowed(left = 4999))
         assertFalse(allowed(buffer = 7999))
         assertFalse(allowed(busy = true))
-        assertTrue(allowed(buffer = 15000, busy = true))
+        assertFalse(allowed(buffer = 15000, busy = true))
+        assertFalse(allowed(buffer = 90000, loading = false, busy = true))
+        assertTrue(allowed(buffer = 15000))
         assertFalse(allowed(metered = true))
     }
 
@@ -351,8 +353,12 @@ class SeekPreviewTest {
             Bitmap.createBitmap(680, 1200, Bitmap.Config.ARGB_8888)
         }
         view.warm(board, 0)
-        view.cancelDownload()
+        view.cancelWarmup()
+        view.warm(board, 0)
         view.show(root, root, board, 12000, 100000, "", true)
+        view.hide()
+        view.cancelWarmup()
+        view.show(root, root, board, 12000, 100000, "", false)
         assertEquals(2, tasks.size)
         tasks.first().run()
         ShadowLooper.idleMainLooper()

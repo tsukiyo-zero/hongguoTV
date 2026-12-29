@@ -20,7 +20,7 @@ class VideoDataSource(
     private val activeEpisode: () -> Boolean = { false },
 ) : BaseDataSource(true) {
     companion object {
-        private const val SMALL_RANGE = 512 * 1024
+        private const val SMALL_RANGE = RemoteVideo.SMALL_RANGE_BYTES
         internal fun rangeLength(remaining: Long, active: Boolean): Int = when {
             !active -> minOf(remaining, SMALL_RANGE.toLong()).toInt()
             remaining <= RemoteVideo.MAX_STREAM_BYTES -> remaining.toInt()
@@ -76,6 +76,7 @@ class VideoDataSource(
                         Thread.currentThread().isInterrupted ||
                         (error !is EOFException && error !is ProtocolException &&
                             error !is SocketTimeoutException && error !is SocketException &&
+                            !(error is java.io.InterruptedIOException && error.message == "timeout") &&
                             error !is RemoteVideo.RangeRejected)
                     ) throw error
                     reader?.close()

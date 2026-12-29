@@ -159,7 +159,7 @@ internal object PreviewWarmup {
         stableMs: Long, remainingMs: Long, bufferedMs: Long, speed: Float,
         loading: Boolean, prefetching: Boolean, canFetch: () -> Boolean,
     ): Boolean =
-        stableMs >= 1000 && canDownload(bufferedMs, speed, loading, prefetching) &&
+        !prefetching && stableMs >= 1000 && canDownload(bufferedMs, speed, loading, prefetching) &&
             remainingMs / speed >= 5000 && canFetch()
 }
 
@@ -177,6 +177,7 @@ internal class SeekPreview @JvmOverloads constructor(
     private var bitmap: Bitmap? = null
     private var sheet: String? = null
     private var pending: Call? = null
+    private var automaticRequest = false
     private var latest: SeekStoryboard.Frame? = null
     private var label = ""
     private var fraction = 0f
@@ -210,6 +211,10 @@ internal class SeekPreview @JvmOverloads constructor(
         request(board, frame)
     }
 
+    fun cancelWarmup() {
+        if (automaticRequest) cancelDownload()
+    }
+
     fun cancelDownload() {
         if (pending != null) {
             latest = null
@@ -229,6 +234,8 @@ internal class SeekPreview @JvmOverloads constructor(
             visibility = GONE
             return
         }
+        // 手动定位接管同一张拼图后，松键也允许在途请求完成。
+        automaticRequest = false
         latest = frame
         label = time
         fraction = position.toFloat() / duration
@@ -252,6 +259,7 @@ internal class SeekPreview @JvmOverloads constructor(
         sheet = frame.url
         val call = client.newCall(Request.Builder().url(frame.url).build())
         pending = call
+        automaticRequest = latest == null
         if (BuildConfig.DEBUG) android.util.Log.d("HongguoTV", "Seek preview request manual=${latest != null}")
         executor.execute {
             var permanent = false

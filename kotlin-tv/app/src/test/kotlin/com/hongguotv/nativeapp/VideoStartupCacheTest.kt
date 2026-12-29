@@ -231,24 +231,31 @@ class VideoStartupCacheTest {
     @Test
     fun rejectedLargeRangeFallsBackToSmallRequests() = checkFallback(true)
 
-    private fun checkFallback(rejected: Boolean) {
+    @Test
+    fun timeoutFallsBackOnceAndOnlyLargeCallsClearTotalTimeout() = checkFallback(rejected = false, timeout = true)
+
+    private fun checkFallback(rejected: Boolean, timeout: Boolean = false) {
         val file = ByteArray(1024 * 1024) { (it % 251).toByte() }
         java.nio.ByteBuffer.wrap(file).putInt(8).put("ftyp".toByteArray()).putInt(8).put("moov".toByteArray())
         val ranges = mutableListOf<String>()
-        val http = OkHttpClient.Builder().addInterceptor { chain ->
-            val header = chain.request().header("Range")!!
-            ranges += header
-            val (start, end) = header.removePrefix("bytes=").split('-').map(String::toInt)
-            if (rejected && end - start + 1 > 512 * 1024 && ranges.size <= 4) {
-                return@addInterceptor Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
-                    .code(416).message("range").body(byteArrayOf().toResponseBody()).build()
-            }
-            val stop = if (ranges.size == 2) 600000 else end + 1
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
-                .code(206).message("partial")
-                .header("Content-Range", "bytes $start-$end/${file.size}")
-                .body(file.copyOfRange(start, stop).toResponseBody()).build()
-        }.build()
+        val http = OkHttpClient.Builder().callTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS).addInterceptor { chain ->
+                val header = chain.request().header("Range")!!
+                ranges += header
+                val (start, end) = header.removePrefix("bytes=").split('-').map(String::toInt)
+                assertEquals(30000, chain.readTimeoutMillis())
+                assertEquals(if (end - start >= 512 * 1024) 0L else 45_000_000_000L, chain.call().timeout().timeoutNanos())
+                if (timeout && ranges.size == 2) throw java.io.InterruptedIOException("timeout")
+                if (rejected && end - start + 1 > 512 * 1024 && ranges.size <= 4) {
+                    return@addInterceptor Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                        .code(416).message("range").body(byteArrayOf().toResponseBody()).build()
+                }
+                val stop = if (ranges.size == 2) 600000 else end + 1
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(206).message("partial")
+                    .header("Content-Range", "bytes $start-$end/${file.size}")
+                    .body(file.copyOfRange(start, stop).toResponseBody()).build()
+            }.build()
         val video = RemoteVideo(http, StreamInfo("https://example.test/video", null, "测试")).prepare()
         val source = VideoDataSource(video) { true }
         val spec = DataSpec.Builder().setUri("https://example.test/video").setPosition(262144).build()
@@ -261,7 +268,7 @@ class VideoStartupCacheTest {
                 pos += count
             }
             assertArrayEquals(file.copyOfRange(262144, file.size), bytes)
-            val fallback = if (rejected) listOf("bytes=262144-786431", "bytes=786432-1048575")
+            val fallback = if (rejected || timeout) listOf("bytes=262144-786431", "bytes=786432-1048575")
                 else listOf("bytes=600000-1048575")
             assertEquals(listOf("bytes=0-262143", "bytes=262144-1048575") + fallback, ranges)
             source.close()

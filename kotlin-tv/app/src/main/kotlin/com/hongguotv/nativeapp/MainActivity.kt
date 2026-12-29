@@ -3961,6 +3961,7 @@ class MainActivity : Activity() {
         val relayRequestId = newRelaySessionId()
         val http = newPrefetchTransport()
         val scope = RequestScope()
+        preview?.cancelWarmup()
         prefetch.start(key, scope, http) {
             prefetchWorker.submit {
                 var remote: RemoteVideo? = null

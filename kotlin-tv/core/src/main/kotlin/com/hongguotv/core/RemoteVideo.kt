@@ -29,6 +29,7 @@ class RemoteVideo @JvmOverloads constructor(
     @Volatile private var prefix = byteArrayOf()
 
     companion object {
+        const val SMALL_RANGE_BYTES = 512 * 1024
         const val MAX_STREAM_BYTES = 16 * 1024 * 1024
     }
 
@@ -48,6 +49,10 @@ class RemoteVideo @JvmOverloads constructor(
                 .header("Accept-Encoding", "identity")
                 .build()
         val call = http.newCall(request)
+        // 大段可能因播放器暂缓消费而跨过整次请求时限。仅取消该调用的总时限，保留连接和读超时。
+        if (streaming && end - start >= SMALL_RANGE_BYTES && http.readTimeoutMillis > 0) {
+            call.timeout().clearTimeout()
+        }
         synchronized(calls) {
             if (closed) throw IOException("播放请求已取消")
             calls += call
