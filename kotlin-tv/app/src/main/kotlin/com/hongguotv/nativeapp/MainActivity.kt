@@ -493,14 +493,12 @@ class MainActivity : Activity() {
     private fun clearTapImage() {
         tapImageActive = false
         main.removeCallbacks(hideTapImage)
-        main.removeCallbacks(checkSeekBuffer)
         preview?.hide()
     }
 
     private fun maybeWarmPreview() {
         val board = video?.storyboard ?: return
         val p = player ?: return
-        val data = detail ?: return
         if (!previewMemory.allowWarmup || !foreground ||
             p.playbackState != Player.STATE_READY || waitingForFirstFrame ||
             !playbackReady || playError || sleepStopped || relaySessionId != null || readySince == 0L ||
@@ -508,13 +506,10 @@ class MainActivity : Activity() {
         ) return
         val position = p.currentPosition
         if (preview?.canWarm(board, position) == false) return
-        val needsNext = library.autoNext && sleepTimer.episodesLeft != 1 &&
-            episodeIndex < data.episodes.lastIndex && queuedNext == null && queuedRelay == null &&
-            prefetchSchedule.directAttempts == 0
         val canWarm = PreviewWarmup.allowed(
             android.os.SystemClock.elapsedRealtime() - readySince, p.duration - position,
             p.bufferedPosition - position, p.playbackParameters.speed, p.isLoading,
-            prefetch.running, needsNext,
+            prefetch.running,
         ) { previewSupported && !connectivity.isActiveNetworkMetered && networkAvailable() }
         if (!canWarm) return
         // 指定播放位置所在拼图，续播到后半段时无需再下载第一张。
@@ -529,7 +524,6 @@ class MainActivity : Activity() {
         if (!previewMemory.allowImages || relaySessionId != null) return
         val board = video?.storyboard ?: return
         if (preview == null && !previewSupported) return
-        if (preview?.failed == true) return
         val allowDownload = foreground && !waitingForFirstFrame && p.playbackState == Player.STATE_READY &&
             PreviewWarmup.canDownload(
                 p.bufferedPosition - p.currentPosition, p.playbackParameters.speed, p.isLoading, prefetch.running,
@@ -537,7 +531,7 @@ class MainActivity : Activity() {
         if (!allowDownload && preview == null) return
         val overlay = preview ?: SeekPreview(this).also { preview = it }
         overlay.show(root, hud, board, position, p.duration.coerceAtLeast(1), formatTime(position),
-            allowDownload, tap = !held)
+            allowDownload)
         if (!held) {
             // 定位不等图片。保留短暂的显示窗口，避免命中缓冲时首帧立即清掉缩略图。
             tapImageActive = true
@@ -578,6 +572,7 @@ class MainActivity : Activity() {
     }
 
     private fun releasePreviewImages() {
+        main.removeCallbacks(checkSeekBuffer)
         preview?.release()
         preview = null
     }
@@ -3766,9 +3761,8 @@ class MainActivity : Activity() {
                 if (state != Player.STATE_BUFFERING) seekIndicator.reset()
                 main.removeCallbacks(checkSeekBuffer)
                 if (state == Player.STATE_BUFFERING) {
-                    // 已缓冲区内的定位也会短暂进入缓冲状态，持续等待时再让出取图请求。
-                    if (tapImageActive && !prefetch.running) main.postDelayed(checkSeekBuffer, 250)
-                    else preview?.cancelDownload()
+                    // 短暂定位保留在途请求，持续缓冲时再让出带宽。
+                    main.postDelayed(checkSeekBuffer, 800)
                 }
                 if (state == Player.STATE_READY) {
                     if (!p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
@@ -3806,14 +3800,6 @@ class MainActivity : Activity() {
                         "Playback first frame episode=${episodeIndex+1} preloaded=$preloaded reused=$reused elapsedMs=${android.os.SystemClock.elapsedRealtime()-playbackStarted}",
                     )
                 }
-            }
-
-            override fun onIsLoadingChanged(isLoading: Boolean) {
-                if (!isLoading || !active()) return
-                if (!PreviewWarmup.canDownload(
-                        p.bufferedPosition - p.currentPosition, p.playbackParameters.speed, true, prefetch.running,
-                    )
-                ) preview?.cancelDownload()
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -3961,7 +3947,7 @@ class MainActivity : Activity() {
         )
             return
         val metadataAhead = episodeLookahead(data.episodes, episodeIndex + 2)
-        cancelPrefetch()
+        cancelPrefetchState(keepPrepared = false)
         schedule.record(attempt, now)
         if (finalRetry) {
             android.util.Log.i(
