@@ -389,7 +389,7 @@ class MainActivity : Activity() {
     private var group = 0
     private var player: ExoPlayer? = null
     private var playerDecoderMode = DecoderMode.AUTO
-    private var video: RemoteVideo? = null
+    @Volatile private var video: RemoteVideo? = null
     private var playbackReady = false
     private var pausedForLifecycle = false
     private lateinit var hud: LinearLayout
@@ -4064,7 +4064,8 @@ class MainActivity : Activity() {
             .build()
 
     private fun episodeSource(remote: RemoteVideo, id: String) =
-        ProgressiveMediaSource.Factory { VideoDataSource(remote) }
+        // 同一个媒体源可从预加载队列晋升为正片，读取线程按当前身份选择范围。
+        ProgressiveMediaSource.Factory { VideoDataSource(remote) { video === remote } }
             .createMediaSource(
                 MediaItem.Builder()
                     .setMediaId(id)

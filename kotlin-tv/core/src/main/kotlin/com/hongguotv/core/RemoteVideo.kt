@@ -28,9 +28,17 @@ class RemoteVideo @JvmOverloads constructor(
     private lateinit var prepared: MediaCrypto.Prepared
     @Volatile private var prefix = byteArrayOf()
 
-    private fun newCall(start: Long, end: Long): Call {
+    companion object {
+        const val MAX_STREAM_BYTES = 16 * 1024 * 1024
+    }
+
+    class RangeRejected(message: String) : IOException(message)
+
+    private fun newCall(start: Long, end: Long, streaming: Boolean = false): Call {
         if (closed) throw IOException("播放请求已取消")
-        require(start >= 0 && end >= start && end - start < 8 * 1024 * 1024)
+        // 仅流式读取放宽上限，整段分配内存的索引和预热请求沿用原限制。
+        val limit = if (streaming) MAX_STREAM_BYTES else 8 * 1024 * 1024
+        require(start >= 0 && end >= start && end - start < limit)
         val request =
             Request.Builder()
                 .url(info.url)
@@ -48,6 +56,7 @@ class RemoteVideo @JvmOverloads constructor(
     }
 
     private fun rangeSize(response: Response, start: Long, end: Long): Pair<Int, Long> {
+        if (response.code == 200 || response.code == 400 || response.code == 416) throw RangeRejected("服务器拒绝视频范围（HTTP ${response.code}）")
         if (response.code != 206) throw IOException("视频服务器不支持分段读取（HTTP ${response.code}）")
         val match =
             Regex("bytes (\\d+)-(\\d+)/(\\d+)")
@@ -56,6 +65,8 @@ class RemoteVideo @JvmOverloads constructor(
         val (begin, finish, size) = match.destructured
         val full = size.toLong()
         val last = minOf(end, full - 1)
+        if (total == full && begin.toLong() == start && finish.toLong() in start until last)
+            throw RangeRejected("服务器缩短了视频范围")
         if (begin.toLong() != start || finish.toLong() != last || full <= start)
             throw IOException("视频分段范围不匹配")
         if (total != 0L && full != total) throw IOException("视频资源已变化，请重试")
@@ -105,9 +116,9 @@ class RemoteVideo @JvmOverloads constructor(
      */
     fun openRead(start: Long, length: Int): InputStream {
         check(::prepared.isInitialized)
-        require(start in 0 until total && length in 1..1024 * 1024)
-        val end = minOf(total - 1, start + length - 1)
-        val call = newCall(start, end)
+        require(start in 0 until total && length in 1..MAX_STREAM_BYTES)
+        val end = start + minOf(total - start, length.toLong()) - 1
+        val call = newCall(start, end, streaming = true)
         var response: Response? = null
         try {
             val opened = call.execute()
