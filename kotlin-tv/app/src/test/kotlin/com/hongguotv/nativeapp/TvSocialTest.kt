@@ -86,6 +86,14 @@ class TvSocialTest {
             assertEquals("密度：多", density.text.toString())
             assertTrue(density.hasFocus())
             row("更多设置").performClick()
+            val opacity = row("不透明度：")
+            opacity.requestFocus()
+            assertEquals("不透明度：85%", opacity.text.toString())
+            for (percent in listOf(100, 10, 20, 30, 45, 60, 75, 85)) {
+                opacity.performClick()
+                assertEquals("不透明度：${percent}%", opacity.text.toString())
+                assertTrue(opacity.hasFocus())
+            }
             assertTrue(row("精确行数").isShown)
             assertEquals("精确行数：12 行", row("精确行数").text.toString())
             row("精确行数").performClick()

@@ -242,7 +242,7 @@ class TvSocial(
             prefs.edit().putInt("lanes", steps[(index + 1) % steps.size]).apply()
         }
         option({ "不透明度：${prefs.getInt("alpha", 85)}%" }, advanced) {
-            val steps = listOf(60, 75, 85, 100)
+            val steps = listOf(10, 20, 30, 45, 60, 75, 85, 100)
             val next = steps[(steps.indexOf(prefs.getInt("alpha", 85)) + 1) % steps.size]
             prefs.edit().putInt("alpha", next).apply()
         }
@@ -576,7 +576,7 @@ class TvSocial(
             if (!active || !prefs.getBoolean("enabled", true)) return
             val now = p.currentPosition
             val travel = prefs.getInt("travel", 12000).coerceAtLeast(1)
-            val alpha = (prefs.getInt("alpha", 85).coerceIn(20, 100) * 255 / 100)
+            val alpha = (prefs.getInt("alpha", 85).coerceIn(10, 100) * 255 / 100)
             val lineHeight = (paint.textSize + dp(12)).toInt()
             val baseline = areaTop() - textTop
             // 只绘制当前有效的弹幕，不因缓存总量大而按索引丢弃。
