@@ -14,7 +14,17 @@ val signingProperties =
 fun signingValue(env: String, key: String): String? =
     System.getenv(env) ?: signingProperties.getProperty(key)
 
+val previewLab = providers.gradleProperty("previewLab").orNull == "true"
+
 android {
+    if (previewLab) {
+        sourceSets.getByName("debug") {
+            java.srcDir("src/previewLab/java")
+            manifest.srcFile("src/previewLab/AndroidManifest.xml")
+            assets.srcDir("../../outputs/preview-lab")
+        }
+        sourceSets.getByName("testDebug").java.srcDir("src/previewLab/tests")
+    }
     namespace = "com.hongguotv.nativeapp"
     compileSdk = 36
     defaultConfig {
@@ -45,7 +55,7 @@ android {
     buildTypes {
         getByName("debug") {
             // 测试版独立包名（debug 签名），与电视上安装的正式版并存互不覆盖。
-            applicationIdSuffix = ".debug"
+            applicationIdSuffix = if (previewLab) ".previewlab" else ".debug"
         }
         getByName("release") {
             signingConfig = signingConfigs.getByName("delivery")
