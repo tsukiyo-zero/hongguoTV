@@ -14,7 +14,7 @@ class DecoderTest {
     }
 
     @Test fun samplesContainSingleKeyframeAndThreeParameterSets() {
-        repeat(4) {
+        repeat(5) {
             val data = File("../../outputs/preview-lab/$it.heic").readBytes()
             val (config, frame) = Decoder.split(data)
             assertEquals(1, config.int)
